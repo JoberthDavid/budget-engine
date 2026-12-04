@@ -14,9 +14,6 @@ from ner.models import (
 )
 from unittest.mock import patch
 
-from ner.application.save_ner_calculation import (
-    SaveNERCalculationService,
-)
 
 
 class NERApplicationTestCase(TestCase):
