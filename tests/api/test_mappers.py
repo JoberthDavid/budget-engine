@@ -124,7 +124,7 @@ def test_mapper_copies_overrides_without_interpreting_them():
         "test_override": "value",
     }
 
-    assert request.overrides is not schema.overrides
+    assert request.overrides is not schema["overrides"]
 
 def test_mapper_preserves_minimal_request_defaults():
     serializer = BudgetCalculationRequestSerializer(
@@ -174,4 +174,4 @@ def test_mapper_creates_independent_overrides_for_minimal_request():
     request = map_budget_calculation_request(schema)
 
     assert request.overrides == {}
-    assert request.overrides is not schema.overrides
+    assert request.overrides is not schema["overrides"]

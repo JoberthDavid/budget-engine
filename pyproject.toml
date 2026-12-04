@@ -1,0 +1,16 @@
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["**/migrations/**", "*.bak"]
+
+[tool.ruff.lint]
+# Conjunto mínimo: erros de sintaxe/runtime e problemas do pyflakes.
+# Amplie aos poucos (ex.: "I", "B", "UP") conforme o código for ajustado.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+python_files = ["test_*.py", "tests.py"]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: testes que dependem de serviços externos (composition-engine, manifold-api). Rodam só com `pytest -m integration`.",
+]

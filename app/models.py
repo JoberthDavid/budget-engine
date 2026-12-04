@@ -1,7 +1,4 @@
-from decimal import Decimal, ROUND_HALF_UP
-
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models
 
 

@@ -1,7 +1,1 @@
-import os
-
-import django
-
-
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
-django.setup()
+# A configuração do Django é feita pelo pytest-django (ver pyproject.toml).

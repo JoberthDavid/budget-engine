@@ -24,6 +24,16 @@ Instale as dependências com `python3 -m pip install -r requirements.txt`. Confi
 
 Inicie localmente com `python3 manage.py runserver 0.0.0.0:8000`. Para produção, sirva `config.wsgi:application` com um servidor WSGI ou `config.asgi:application` com um servidor ASGI.
 
+## Testes e lint
+
+Instale as dependências de desenvolvimento com `python3 -m pip install -r requirements-dev.txt`.
+
+- `ruff check .` roda o lint.
+- `pytest` roda os testes unitários. Os testes marcados com `@pytest.mark.integration` ficam de fora.
+- `pytest -m integration` roda só os testes de integração, que dependem do composition-engine e do manifold-api.
+
+O CI (`.github/workflows/ci.yml`) roda lint e testes unitários a cada push na `main` e em cada pull request. Os testes de integração rodam só sob demanda, pela aba Actions (Run workflow, marcando "Rodar também os testes de integração").
+
 ## Decisões
 
 - O Angular pode calcular previews, mas o resultado oficial é recalculado pelo backend.
