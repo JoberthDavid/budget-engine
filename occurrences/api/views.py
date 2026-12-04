@@ -109,10 +109,26 @@ def save_supplier(serializer):
 @permission_classes([HasSupplierListScope])
 def list_suppliers(request):
     if request.method == "GET":
-        suppliers = Supplier.objects.filter(active=True).order_by(
-            "legal_name"
+        include_inactive = (
+            request.query_params
+            .get("include_inactive", "")
+            .strip()
+            .lower()
+            in {"true", "1", "yes"}
         )
-        serializer = SupplierSerializer(suppliers, many=True)
+
+        suppliers = Supplier.objects.all()
+
+        if not include_inactive:
+            suppliers = suppliers.filter(active=True)
+
+        suppliers = suppliers.order_by("legal_name")
+
+        serializer = SupplierSerializer(
+            suppliers,
+            many=True,
+        )
+
         return Response(serializer.data)
 
     serializer = SupplierSerializer(data=request.data)

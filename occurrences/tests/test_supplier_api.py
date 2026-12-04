@@ -1196,3 +1196,48 @@ class SupplierLocationAPITestCase(TestCase):
             response.json()["code"],
             "INVALID_REQUEST",
         )
+
+    def test_list_suppliers_includes_inactive_when_requested(self):
+        self.authenticate_with_scope(
+            "occurrences:suppliers:read"
+        )
+
+        self.supplier.active = False
+        self.supplier.save()
+
+        active_supplier = Supplier.objects.create(
+            legal_name="Construtora Ativa Ltda",
+            cnpj="12345678000195",
+        )
+
+        response = self.client.get(
+            "/occurrences/suppliers",
+            {"include_inactive": "true"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 2)
+
+        returned_ids = {
+            supplier["id"] for supplier in response.json()
+        }
+
+        self.assertIn(self.supplier.id, returned_ids)
+        self.assertIn(active_supplier.id, returned_ids)
+
+
+    def test_list_suppliers_excludes_inactive_when_false(self):
+        self.authenticate_with_scope(
+            "occurrences:suppliers:read"
+        )
+
+        self.supplier.active = False
+        self.supplier.save()
+
+        response = self.client.get(
+            "/occurrences/suppliers",
+            {"include_inactive": "false"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
