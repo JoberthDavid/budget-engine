@@ -20,6 +20,10 @@ Instale as dependências com `python3 -m pip install -r requirements.txt`. Confi
 - `COMPOSITION_ENGINE_API_KEY`
 - opcionalmente `DJANGO_SECRET_KEY`, `DJANGO_DEBUG` e `DJANGO_ALLOWED_HOSTS`
 
+## Usuários do admin
+
+O admin usa o mesmo usuário do manifold-api: login por e-mail (app `accounts`, tela Accounts › Users). Crie o primeiro com `python3 manage.py createsuperuser`, que pede o e-mail. A API continua acessada com o JWT do manifold-api.
+
 ## Execução
 
 Inicie localmente com `python3 manage.py runserver 0.0.0.0:8000`. Para produção, sirva `config.wsgi:application` com um servidor WSGI ou `config.asgi:application` com um servidor ASGI.

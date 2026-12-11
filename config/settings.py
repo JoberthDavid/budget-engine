@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "corsheaders",
     "rest_framework",
+    "accounts.apps.AccountsConfig",
     "app.apps.BudgetApiConfig",
     "occurrences.apps.OccurrencesConfig",
     "quotations.apps.QuotationsConfig",
@@ -72,6 +73,9 @@ MIDDLEWARE = [
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:4200",
 ]
+
+# Usuário do admin com login por e-mail, como no manifold-api.
+AUTH_USER_MODEL = "accounts.User"
 
 DATABASES = {
     "default": {
