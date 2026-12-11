@@ -35,7 +35,6 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "django.template.context_processors.static",
-                "accounts.context_processors.manifold",
             ],
         },
     },
@@ -52,7 +51,6 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "corsheaders",
     "rest_framework",
-    "accounts",
     "app.apps.BudgetApiConfig",
     "occurrences.apps.OccurrencesConfig",
     "quotations.apps.QuotationsConfig",
@@ -96,14 +94,6 @@ REST_FRAMEWORK = {
 
 # Manifold JWT authentication
 MANIFOLD_JWKS_URL = os.getenv("MANIFOLD_JWKS_URL", "")
-
-# Usuários com login pelo e-mail (mesmo modelo do manifold-api) e login
-# integrado: o admin do Manifold abre este admin com um JWT de uso único
-# (app accounts). MANIFOLD_ADMIN_AUDIENCE tem de ser igual à audience da
-# aplicação cadastrada no Manifold.
-AUTH_USER_MODEL = "accounts.User"
-MANIFOLD_ADMIN_AUDIENCE = os.getenv("MANIFOLD_ADMIN_AUDIENCE", "budget-engine-admin")
-MANIFOLD_ADMIN_URL = os.getenv("MANIFOLD_ADMIN_URL", "http://127.0.0.1:8000/admin/")
 MANIFOLD_JWT_ISSUER = os.getenv(
     "MANIFOLD_JWT_ISSUER",
     "manifold-api",

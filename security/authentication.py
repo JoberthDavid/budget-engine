@@ -99,7 +99,7 @@ class ManifoldJWTAuthentication(BaseAuthentication):
 
         return principal, payload
 
-    def _decode_token(self, token, audience=None):
+    def _decode_token(self, token):
         try:
             header = jwt.get_unverified_header(token)
 
@@ -141,7 +141,7 @@ class ManifoldJWTAuthentication(BaseAuthentication):
             token,
             key=public_key,
             algorithms=["EdDSA"],
-            audience=audience or settings.MANIFOLD_JWT_AUDIENCE,
+            audience=settings.MANIFOLD_JWT_AUDIENCE,
             issuer=settings.MANIFOLD_JWT_ISSUER,
             options={
                 "require": self.REQUIRED_CLAIMS,
@@ -150,13 +150,3 @@ class ManifoldJWTAuthentication(BaseAuthentication):
 
     def authenticate_header(self, request):
         return "Bearer"
-
-
-def decode(token, audience=None):
-    """
-    Confere um JWT do Manifold e devolve as claims. A audience padrão é a
-    da API (MANIFOLD_JWT_AUDIENCE); o login integrado do admin usa a sua
-    (MANIFOLD_ADMIN_AUDIENCE). Erros: InvalidTokenError e
-    JWKSUnavailableError.
-    """
-    return ManifoldJWTAuthentication()._decode_token(token, audience=audience)

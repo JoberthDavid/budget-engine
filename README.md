@@ -40,9 +40,3 @@ O CI (`.github/workflows/ci.yml`) roda lint e testes unitários a cada push na `
 - `reference_base_date` pertence a cada item de composição; `monetary_base_date` pertence ao Budget.
 - `unit_cost` e `total_cost` são somente saída.
 - Snapshots e overrides são resolvidos pelo backend; a estrutura integral dos overrides ainda precisa ser fechada.
-
-## Usuários e login integrado pelo Manifold
-
-Os usuários usam o mesmo modelo do manifold-api: login pelo e-mail (app `accounts`, `AUTH_USER_MODEL = "accounts.User"`). No admin do Manifold, a página inicial tem **Abrir outro admin**: o Manifold envia um JWT de uso único (60 s, audience `budget-engine-admin`, scope `admin:login`) para `/admin/sso/`, que confere o token pelo JWKS do Manifold, cria ou atualiza o usuário pelo e-mail e abre a sessão. Quem pode entrar, e se entra como superusuário, é definido no usuário do Manifold (acessos a aplicações).
-
-O login com senha no admin vale só para superusuário (acesso de emergência). Variáveis: `MANIFOLD_JWKS_URL`, `MANIFOLD_ADMIN_AUDIENCE` (padrão `budget-engine-admin`) e `MANIFOLD_ADMIN_URL` (padrão `http://127.0.0.1:8000/admin/`).

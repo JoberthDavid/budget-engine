@@ -1,7 +1,6 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from accounts.sso import manifold_login
 from app.api.views import calculate_budget, health
 from bdi.api.views import (
     get_bdi,
@@ -15,8 +14,6 @@ from ner.api.views import (
 
 
 urlpatterns = [
-    # Login integrado: o admin do Manifold envia o token para cá (app accounts).
-    path("admin/sso/", manifold_login, name="manifold_login"),
     path("admin/", admin.site.urls),
     path("health", health, name="health"),
     path("bdi", list_bdis, name="list-bdis"),
