@@ -383,3 +383,101 @@ class BudgetContentTests(BudgetApiTestCase):
         self.assertEqual(self.client.delete(f"/budget-compositions/{composition['id']}").status_code, 204)
         self.assertEqual(self.client.delete(f"/services/{service['id']}").status_code, 204)
         self.assertFalse(BudgetService.objects.exists())
+
+
+class BudgetBDILinkTests(BudgetApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.project = self.create_project()
+        self.budget = self.create_budget(self.project["id"])
+        method = BDIMethod.objects.create(method="SICRO")
+        self.bdi = BDI.objects.create(name="BDI padrão", slug="bdi-padrao", method=method)
+        self.other_bdi = BDI.objects.create(name="BDI reduzido", slug="bdi-reduzido", method=method)
+
+    def link(self, bdi_id):
+        return self.client.post(
+            f"/budgets/{self.budget['id']}/bdis",
+            {"bdi_id": bdi_id},
+            format="json",
+        )
+
+    def add_composition(self, budget_bdi_id):
+        service = self.client.post(
+            f"/budgets/{self.budget['id']}/services",
+            {"code": "S1", "description": "Roçada", "unit": "ha", "quantity": "1"},
+            format="json",
+        ).json()
+        response = self.client.post(
+            f"/services/{service['id']}/compositions",
+            {
+                "composition_id": "0919013",
+                "reference_base_date": "2023-01-01",
+                "factor": "1",
+                "budget_bdi_id": budget_bdi_id,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        return response.json()
+
+    def test_link_bdi_and_use_it_in_a_composition(self):
+        response = self.link(self.bdi.id)
+
+        self.assertEqual(response.status_code, 201, response.content)
+        link = response.json()
+        self.assertEqual(link["bdi_id"], self.bdi.id)
+        self.assertEqual(link["bdi_name"], "BDI padrão")
+        self.assertEqual(link["composition_count"], 0)
+
+        composition = self.add_composition(link["id"])
+        self.assertEqual(composition["budget_bdi_id"], link["id"])
+
+        detail = self.client.get(f"/budgets/{self.budget['id']}").json()
+        self.assertEqual([item["id"] for item in detail["bdis"]], [link["id"]])
+        self.assertEqual(detail["bdis"][0]["composition_count"], 1)
+
+        listed = self.client.get(f"/budgets/{self.budget['id']}/bdis").json()
+        self.assertEqual(listed, detail["bdis"])
+
+    def test_same_bdi_cannot_be_linked_twice(self):
+        self.assertEqual(self.link(self.bdi.id).status_code, 201)
+
+        response = self.link(self.bdi.id)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("bdi_id", response.json()["details"])
+
+    def test_unknown_bdi_is_rejected(self):
+        response = self.link(9999)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("bdi_id", response.json()["details"])
+
+    def test_unlink_only_when_no_composition_uses_it(self):
+        used = self.link(self.bdi.id).json()
+        free = self.link(self.other_bdi.id).json()
+        self.add_composition(used["id"])
+
+        blocked = self.client.delete(f"/budget-bdis/{used['id']}")
+        self.assertEqual(blocked.status_code, 409)
+
+        self.assertEqual(self.client.delete(f"/budget-bdis/{free['id']}").status_code, 204)
+        self.assertEqual(
+            list(BudgetBDI.objects.values_list("id", flat=True)),
+            [used["id"]],
+        )
+
+    def test_finalized_budget_cannot_change_its_bdis(self):
+        link = self.link(self.bdi.id).json()
+        self.set_status(self.budget["id"], "ACTIVE")
+        self.set_status(self.budget["id"], "FINALIZED")
+
+        self.assertEqual(self.link(self.other_bdi.id).status_code, 409)
+        self.assertEqual(self.client.delete(f"/budget-bdis/{link['id']}").status_code, 409)
+        self.assertEqual(self.client.get(f"/budgets/{self.budget['id']}/bdis").status_code, 200)
+
+    def test_linking_requires_update_scope(self):
+        self.authenticate("budgets:budgets:read")
+
+        self.assertEqual(self.client.get(f"/budgets/{self.budget['id']}/bdis").status_code, 200)
+        self.assertEqual(self.link(self.bdi.id).status_code, 403)

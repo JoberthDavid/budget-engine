@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from bdi.models import BDI, BudgetBDI
+
 from app.models import (
     Budget,
     BudgetComposition,
@@ -241,8 +243,61 @@ class BudgetSerializer(serializers.ModelSerializer):
         )
 
 
+# ============================================================
+# BDIS DO ORÇAMENTO
+# ============================================================
+
+
+class BudgetBDISerializer(serializers.ModelSerializer):
+    """
+    Vínculo de um BDI cadastrado com o orçamento. O id do vínculo é
+    o que as composições usam em budget_bdi_id.
+    """
+
+    bdi_id = serializers.PrimaryKeyRelatedField(
+        source="bdi",
+        queryset=BDI.objects.all(),
+        error_messages={
+            "does_not_exist": "BDI {pk_value} não encontrado.",
+        },
+    )
+    bdi_name = serializers.CharField(source="bdi.name", read_only=True)
+    bdi_slug = serializers.CharField(source="bdi.slug", read_only=True)
+    composition_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BudgetBDI
+        fields = (
+            "id",
+            "bdi_id",
+            "bdi_name",
+            "bdi_slug",
+            "composition_count",
+            "created_at",
+        )
+        read_only_fields = ("id", "created_at")
+
+    def get_composition_count(self, obj) -> int:
+        return obj.compositions.count()
+
+    def validate_bdi_id(self, value):
+        budget = self.context["budget"]
+
+        if budget.budget_bdis.filter(bdi=value).exists():
+            raise serializers.ValidationError(
+                "Este BDI já está vinculado ao orçamento."
+            )
+
+        return value
+
+
 class BudgetDetailSerializer(BudgetSerializer):
     services = BudgetServiceSerializer(many=True, read_only=True)
+    bdis = BudgetBDISerializer(
+        source="budget_bdis",
+        many=True,
+        read_only=True,
+    )
 
     class Meta(BudgetSerializer.Meta):
-        fields = BudgetSerializer.Meta.fields + ("services",)
+        fields = BudgetSerializer.Meta.fields + ("services", "bdis")

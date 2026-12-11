@@ -9,6 +9,8 @@ UC-01: manter projetos e orçamentos.
     PATCH, DELETE       /services/<id>
     POST                /services/<id>/compositions
     PATCH, DELETE       /budget-compositions/<id>
+    GET, POST           /budgets/<id>/bdis        (vincula um BDI cadastrado)
+    DELETE              /budget-bdis/<id>         (desvincula)
 
 Regras:
 
@@ -17,6 +19,8 @@ Regras:
 - só orçamento em rascunho (DRAFT) pode ser excluído; serviços,
   composições e trechos vão junto;
 - projeto com orçamentos não pode ser excluído;
+- um BDI usado por composições do orçamento não pode ser
+  desvinculado (409); o vínculo aparece em "bdis" no detalhe;
 - o total do orçamento não é guardado: ele vem do cálculo, refeito
   a cada pedido.
 """
@@ -34,6 +38,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from app.api.budget_permissions import (
+    HasBudgetBDIScope,
     HasBudgetContentScope,
     HasBudgetListScope,
     HasBudgetObjectScope,
@@ -41,6 +46,7 @@ from app.api.budget_permissions import (
     HasProjectObjectScope,
 )
 from app.api.budget_serializers import (
+    BudgetBDISerializer,
     BudgetCompositionSerializer,
     BudgetDetailSerializer,
     BudgetSerializer,
@@ -53,6 +59,7 @@ from app.models import (
     BudgetService,
     Project,
 )
+from bdi.models import BudgetBDI
 from security.authentication import ManifoldJWTAuthentication
 
 
@@ -72,6 +79,10 @@ def _budget_detail_queryset():
         Prefetch(
             "services",
             queryset=BudgetService.objects.prefetch_related("compositions"),
+        ),
+        Prefetch(
+            "budget_bdis",
+            queryset=BudgetBDI.objects.select_related("bdi").order_by("id"),
         ),
     )
 
@@ -336,3 +347,70 @@ def composition_detail(request, composition_id):
     composition = serializer.save()
 
     return Response(BudgetCompositionSerializer(composition).data)
+
+
+# ============================================================
+# BDIS DO ORÇAMENTO
+# ============================================================
+
+
+@api_view(["GET", "POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetBDIScope])
+def budget_bdis(request, budget_id):
+    budget = get_object_or_404(Budget, pk=budget_id)
+
+    if request.method == "GET":
+        links = budget.budget_bdis.select_related("bdi").order_by("id")
+        return Response(BudgetBDISerializer(links, many=True).data)
+
+    if budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    serializer = BudgetBDISerializer(
+        data=request.data,
+        context={"budget": budget},
+    )
+    serializer.is_valid(raise_exception=True)
+
+    try:
+        with transaction.atomic():
+            link = serializer.save(budget=budget)
+    except IntegrityError:
+        # Pedido simultâneo com o mesmo BDI.
+        raise ValidationError(
+            {"bdi_id": ["Este BDI já está vinculado ao orçamento."]}
+        )
+
+    return Response(
+        BudgetBDISerializer(link).data,
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["DELETE"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetBDIScope])
+def budget_bdi_detail(request, budget_bdi_id):
+    link = get_object_or_404(
+        BudgetBDI.objects.select_related("budget"),
+        pk=budget_bdi_id,
+    )
+
+    if link.budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    if link.compositions.exists():
+        return Response(
+            {
+                "detail": (
+                    "O BDI é usado por composições do orçamento. "
+                    "Troque o BDI dessas composições antes de desvinculá-lo."
+                )
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    link.delete()
+
+    return Response(status=status.HTTP_204_NO_CONTENT)

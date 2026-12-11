@@ -52,3 +52,13 @@ class HasBudgetContentScope(_MethodScope):
         "PATCH": "budgets:budgets:update",
         "DELETE": "budgets:budgets:update",
     }
+
+
+class HasBudgetBDIScope(_MethodScope):
+    """BDIs do orçamento: vincular ou desvincular altera o orçamento."""
+
+    method_scopes = {
+        "GET": "budgets:budgets:read",
+        "POST": "budgets:budgets:update",
+        "DELETE": "budgets:budgets:update",
+    }
