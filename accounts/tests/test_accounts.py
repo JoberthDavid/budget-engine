@@ -8,8 +8,13 @@ User = get_user_model()
 
 
 @pytest.fixture(autouse=True)
-def _no_ssl_redirect(settings):
+def _test_settings(settings):
     settings.SECURE_SSL_REDIRECT = False
+    # Sem o manifest do collectstatic (e sem S3) nos testes.
+    settings.STORAGES = {
+        "default": {"BACKEND": "django.core.files.storage.InMemoryStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
 
 
 @pytest.mark.django_db
