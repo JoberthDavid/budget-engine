@@ -1,0 +1,9 @@
+{% extends "admin/login.html" %}
+
+{% block content %}
+  <p style="margin-bottom: 1.5em;">
+    <a class="button" href="{{ manifold_admin_url }}" style="display:block; text-align:center; padding:10px;">Entrar pelo Manifold</a>
+  </p>
+  <p class="help">Abra o admin do Manifold e use "Abrir outro admin". O login com senha abaixo é só para superusuário.</p>
+  {{ block.super }}
+{% endblock %}
