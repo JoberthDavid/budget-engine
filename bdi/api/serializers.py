@@ -8,6 +8,25 @@ class BDIMethodResponseSerializer(serializers.Serializer):
     method = serializers.CharField()
 
 
+class BDIMethodCreateSerializer(serializers.Serializer):
+    method = serializers.CharField(max_length=100)
+
+    def validate_method(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Informe o nome do método."
+            )
+
+        if BDIMethod.objects.filter(method__iexact=value).exists():
+            raise serializers.ValidationError(
+                "Já existe um método de BDI com este nome."
+            )
+
+        return value
+
+
 class BDIQuotaResponseSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     group = serializers.CharField()

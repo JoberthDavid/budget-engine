@@ -528,3 +528,58 @@ class BDIAPITestCase(TestCase):
         response = self.client.get("/bdi")
 
         self.assertEqual(response.status_code, 401)
+
+    def test_create_bdi_method_returns_created_method(self):
+        self.authenticate_with_scope("bdi:create")
+
+        response = self.client.post(
+            "/bdi/methods",
+            data={"method": "  SINAPI  "},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        method = BDIMethod.objects.get(method="SINAPI")
+
+        self.assertEqual(
+            response.json(),
+            {"id": method.id, "method": "SINAPI"},
+        )
+
+
+    def test_create_bdi_method_rejects_duplicate_name(self):
+        self.authenticate_with_scope("bdi:create")
+
+        response = self.client.post(
+            "/bdi/methods",
+            data={"method": "sicro"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("method", response.json()["details"])
+
+
+    def test_create_bdi_method_rejects_blank_name(self):
+        self.authenticate_with_scope("bdi:create")
+
+        response = self.client.post(
+            "/bdi/methods",
+            data={"method": "   "},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+
+    def test_create_bdi_method_requires_create_scope(self):
+        self.authenticate_with_scope("bdi:read")
+
+        response = self.client.post(
+            "/bdi/methods",
+            data={"method": "SINAPI"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)

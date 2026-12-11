@@ -7,6 +7,7 @@ from bdi.api.serializers import (
     BDICreateSerializer,
     BDIResponseSerializer,
     BDIUpdateSerializer,
+    BDIMethodCreateSerializer,
     BDIMethodResponseSerializer,
 )
 from bdi.services.bdi_service import (
@@ -22,8 +23,8 @@ from security.authentication import ManifoldJWTAuthentication
 
 from bdi.api.permissions import (
     HasBDIListScope,
+    HasBDIMethodScope,
     HasBDIObjectScope,
-    HasBDIReadScope,
 )
 
 
@@ -102,12 +103,25 @@ def get_bdi(request, bdi_id):
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-@api_view(["GET"])
+@api_view(["GET", "POST"])
 @authentication_classes([ManifoldJWTAuthentication])
-@permission_classes([HasBDIReadScope])
+@permission_classes([HasBDIMethodScope])
 def list_bdi_methods(request):
-    methods = BDIMethod.objects.order_by("id")
+    if request.method == "GET":
+        methods = BDIMethod.objects.order_by("id")
+
+        return Response(
+            BDIMethodResponseSerializer(methods, many=True).data
+        )
+
+    serializer = BDIMethodCreateSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    method = BDIMethod.objects.create(
+        method=serializer.validated_data["method"],
+    )
 
     return Response(
-        BDIMethodResponseSerializer(methods, many=True).data
+        BDIMethodResponseSerializer(method).data,
+        status=status.HTTP_201_CREATED,
     )

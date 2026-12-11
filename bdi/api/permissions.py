@@ -46,3 +46,22 @@ class HasBDIReadScope(HasScope):
     """
 
     required_scope = "bdi:read"
+
+
+class HasBDIMethodScope(HasScope):
+    """
+    Autoriza listagem e criação de métodos de BDI.
+    """
+
+    method_scopes = {
+        "GET": "bdi:read",
+        "POST": "bdi:create",
+    }
+
+    def has_permission(self, request, view):
+        required_scope = self.method_scopes.get(request.method)
+
+        return self.has_required_scope(
+            request,
+            required_scope,
+        )
