@@ -1,0 +1,338 @@
+"""
+UC-01: manter projetos e orçamentos.
+
+    GET, POST           /projects
+    GET, PUT, DELETE    /projects/<id>
+    GET, POST           /projects/<id>/budgets
+    GET, PATCH, DELETE  /budgets/<id>             (GET traz serviços e composições)
+    POST                /budgets/<id>/services
+    PATCH, DELETE       /services/<id>
+    POST                /services/<id>/compositions
+    PATCH, DELETE       /budget-compositions/<id>
+
+Regras:
+
+- orçamento finalizado (FINALIZED) é somente leitura: qualquer
+  alteração dele, dos serviços ou das composições responde 409;
+- só orçamento em rascunho (DRAFT) pode ser excluído; serviços,
+  composições e trechos vão junto;
+- projeto com orçamentos não pode ser excluído;
+- o total do orçamento não é guardado: ele vem do cálculo, refeito
+  a cada pedido.
+"""
+
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Prefetch
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+    permission_classes,
+)
+from rest_framework.exceptions import ValidationError
+from rest_framework.response import Response
+
+from app.api.budget_permissions import (
+    HasBudgetContentScope,
+    HasBudgetListScope,
+    HasBudgetObjectScope,
+    HasProjectListScope,
+    HasProjectObjectScope,
+)
+from app.api.budget_serializers import (
+    BudgetCompositionSerializer,
+    BudgetDetailSerializer,
+    BudgetSerializer,
+    BudgetServiceSerializer,
+    ProjectSerializer,
+)
+from app.models import (
+    Budget,
+    BudgetComposition,
+    BudgetService,
+    Project,
+)
+from security.authentication import ManifoldJWTAuthentication
+
+
+FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
+
+
+def _finalized_conflict():
+    return Response(
+        {"detail": FINALIZED_DETAIL},
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _budget_detail_queryset():
+    return Budget.objects.prefetch_related(
+        "budget_domains",
+        Prefetch(
+            "services",
+            queryset=BudgetService.objects.prefetch_related("compositions"),
+        ),
+    )
+
+
+def _code_conflict():
+    # Mesmo formato dos demais 400 (app.api.exceptions).
+    raise ValidationError(
+        {"code": ["Já existe um projeto com este código."]}
+    )
+
+
+# ============================================================
+# PROJETOS
+# ============================================================
+
+
+@api_view(["GET", "POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasProjectListScope])
+def projects(request):
+    if request.method == "GET":
+        queryset = (
+            Project.objects
+            .annotate(budget_count=Count("budgets"))
+            .order_by("code")
+        )
+        return Response(ProjectSerializer(queryset, many=True).data)
+
+    serializer = ProjectSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    try:
+        project = serializer.save()
+    except IntegrityError:
+        _code_conflict()
+
+    return Response(
+        ProjectSerializer(project).data,
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasProjectObjectScope])
+def project_detail(request, project_id):
+    project = get_object_or_404(Project, pk=project_id)
+
+    if request.method == "GET":
+        return Response(ProjectSerializer(project).data)
+
+    if request.method == "DELETE":
+        if project.budgets.exists():
+            return Response(
+                {"detail": "Projeto com orçamentos não pode ser excluído."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        project.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    serializer = ProjectSerializer(
+        project,
+        data=request.data,
+        partial=request.method == "PATCH",
+    )
+    serializer.is_valid(raise_exception=True)
+
+    try:
+        project = serializer.save()
+    except IntegrityError:
+        _code_conflict()
+
+    return Response(ProjectSerializer(project).data)
+
+
+# ============================================================
+# ORÇAMENTOS
+# ============================================================
+
+
+@api_view(["GET", "POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetListScope])
+def project_budgets(request, project_id):
+    project = get_object_or_404(Project, pk=project_id)
+
+    if request.method == "GET":
+        queryset = (
+            project.budgets
+            .prefetch_related("budget_domains")
+            .order_by("id")
+        )
+        return Response(BudgetSerializer(queryset, many=True).data)
+
+    serializer = BudgetSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    with transaction.atomic():
+        budget = serializer.save(project=project)
+
+    budget = _budget_detail_queryset().get(pk=budget.pk)
+
+    return Response(
+        BudgetDetailSerializer(budget).data,
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["GET", "PATCH", "DELETE"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetObjectScope])
+def budget_detail(request, budget_id):
+    budget = get_object_or_404(_budget_detail_queryset(), pk=budget_id)
+
+    if request.method == "GET":
+        return Response(BudgetDetailSerializer(budget).data)
+
+    if budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    if request.method == "DELETE":
+        if budget.status != Budget.Status.DRAFT:
+            return Response(
+                {"detail": "Só orçamento em rascunho pode ser excluído."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        with transaction.atomic():
+            budget.compositions.all().delete()
+            budget.services.all().delete()
+            budget.budget_domains.all().delete()
+            budget.budget_bdis.all().delete()
+            budget.delete()
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    serializer = BudgetSerializer(
+        budget,
+        data=request.data,
+        partial=True,
+    )
+    serializer.is_valid(raise_exception=True)
+
+    with transaction.atomic():
+        serializer.save()
+
+    budget = _budget_detail_queryset().get(pk=budget.pk)
+
+    return Response(BudgetDetailSerializer(budget).data)
+
+
+# ============================================================
+# SERVIÇOS
+# ============================================================
+
+
+@api_view(["POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetContentScope])
+def budget_services(request, budget_id):
+    budget = get_object_or_404(Budget, pk=budget_id)
+
+    if budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    serializer = BudgetServiceSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    service = serializer.save(budget=budget)
+
+    return Response(
+        BudgetServiceSerializer(service).data,
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["PATCH", "DELETE"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetContentScope])
+def service_detail(request, service_id):
+    service = get_object_or_404(
+        BudgetService.objects.select_related("budget"),
+        pk=service_id,
+    )
+
+    if service.budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    if request.method == "DELETE":
+        with transaction.atomic():
+            service.compositions.all().delete()
+            service.delete()
+
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    serializer = BudgetServiceSerializer(
+        service,
+        data=request.data,
+        partial=True,
+    )
+    serializer.is_valid(raise_exception=True)
+    service = serializer.save()
+
+    return Response(BudgetServiceSerializer(service).data)
+
+
+# ============================================================
+# COMPOSIÇÕES DO ORÇAMENTO
+# ============================================================
+
+
+@api_view(["POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetContentScope])
+def service_compositions(request, service_id):
+    service = get_object_or_404(
+        BudgetService.objects.select_related("budget"),
+        pk=service_id,
+    )
+    budget = service.budget
+
+    if budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    serializer = BudgetCompositionSerializer(
+        data=request.data,
+        context={"budget": budget},
+    )
+    serializer.is_valid(raise_exception=True)
+    composition = serializer.save(budget=budget, service=service)
+
+    return Response(
+        BudgetCompositionSerializer(composition).data,
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["PATCH", "DELETE"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetContentScope])
+def composition_detail(request, composition_id):
+    composition = get_object_or_404(
+        BudgetComposition.objects.select_related("budget"),
+        pk=composition_id,
+    )
+    budget = composition.budget
+
+    if budget.status == Budget.Status.FINALIZED:
+        return _finalized_conflict()
+
+    if request.method == "DELETE":
+        composition.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    serializer = BudgetCompositionSerializer(
+        composition,
+        data=request.data,
+        partial=True,
+        context={"budget": budget},
+    )
+    serializer.is_valid(raise_exception=True)
+    composition = serializer.save()
+
+    return Response(BudgetCompositionSerializer(composition).data)

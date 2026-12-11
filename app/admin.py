@@ -11,8 +11,8 @@ from app.models import (
 
 @admin.register(Project)
 class ProjectAdmin(admin.ModelAdmin):
-    list_display = ("id", "name", "created_at", "updated_at")
-    search_fields = ("name",)
+    list_display = ("id", "code", "name", "created_at", "updated_at")
+    search_fields = ("code", "name")
 
 
 @admin.register(Budget)

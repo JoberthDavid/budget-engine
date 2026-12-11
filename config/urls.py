@@ -1,6 +1,16 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from app.api.budget_views import (
+    budget_detail,
+    budget_services,
+    composition_detail,
+    project_budgets,
+    project_detail,
+    projects,
+    service_compositions,
+    service_detail,
+)
 from app.api.views import calculate_budget, health
 from bdi.api.views import (
     get_bdi,
@@ -20,6 +30,22 @@ urlpatterns = [
     path("bdi/methods", list_bdi_methods, name="list-bdi-methods"),
     path("bdi/<int:bdi_id>", get_bdi, name="get-bdi"),
     path("budgets/calculate", calculate_budget, name="calculate-budget"),
+    path("projects", projects, name="projects"),
+    path("projects/<int:project_id>", project_detail, name="project-detail"),
+    path("projects/<int:project_id>/budgets", project_budgets, name="project-budgets"),
+    path("budgets/<int:budget_id>", budget_detail, name="budget-detail"),
+    path("budgets/<int:budget_id>/services", budget_services, name="budget-services"),
+    path("services/<int:service_id>", service_detail, name="service-detail"),
+    path(
+        "services/<int:service_id>/compositions",
+        service_compositions,
+        name="service-compositions",
+    ),
+    path(
+        "budget-compositions/<int:composition_id>",
+        composition_detail,
+        name="budget-composition-detail",
+    ),
     path("ner/stations", list_ner_stations, name="list-ner-stations"),
     path("ner/calculations", create_ner_calculation, name="create-ner-calculation"),
     path("occurrences/", include("occurrences.api.urls")),

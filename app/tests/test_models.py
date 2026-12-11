@@ -23,6 +23,7 @@ class BudgetModelTestCase(TestCase):
 
     def setUp(self):
         self.project = Project.objects.create(
+            code="PRJ-APP-1",
             name="Projeto de teste",
         )
 
@@ -100,6 +101,7 @@ class BudgetModelTestCase(TestCase):
 
     def test_budget_service_has_independent_sequence_per_budget(self):
         project_2 = Project.objects.create(
+            code="PRJ-APP-2",
             name="Projeto 2",
         )
 
@@ -234,6 +236,7 @@ class BudgetModelTestCase(TestCase):
 
     def test_budget_composition_clean_rejects_service_from_another_budget(self):
         project_2 = Project.objects.create(
+            code="PRJ-APP-3",
             name="Projeto 2",
         )
 
@@ -269,6 +272,7 @@ class BudgetModelTestCase(TestCase):
 
     def test_budget_composition_clean_rejects_bdi_from_another_budget(self):
         project_2 = Project.objects.create(
+            code="PRJ-APP-4",
             name="Projeto 2",
         )
 

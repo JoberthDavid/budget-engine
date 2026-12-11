@@ -3,6 +3,12 @@ from django.db import models
 
 
 class Project(models.Model):
+    code = models.CharField(
+        max_length=50,
+        unique=True,
+    )
+
+    # Descrição do projeto (exposta como "description" na API).
     name = models.CharField(
         max_length=200,
     )
@@ -19,7 +25,7 @@ class Project(models.Model):
         db_table = "projects"
 
     def __str__(self):
-        return self.name
+        return f"{self.code} - {self.name}"
 
 
 class Budget(models.Model):
@@ -42,6 +48,12 @@ class Budget(models.Model):
         Project,
         on_delete=models.PROTECT,
         related_name="budgets",
+    )
+
+    description = models.CharField(
+        max_length=200,
+        blank=True,
+        default="",
     )
 
     source_file_uf = models.CharField(
@@ -206,10 +218,14 @@ class BudgetComposition(models.Model):
         related_name="compositions",
     )
 
+    # Opcional: a composição pode entrar no orçamento antes de
+    # o BDI ser definido.
     budget_bdi = models.ForeignKey(
         "bdi.BudgetBDI",
         on_delete=models.PROTECT,
         related_name="compositions",
+        null=True,
+        blank=True,
     )
 
     label = models.PositiveIntegerField(

@@ -1,0 +1,248 @@
+from rest_framework import serializers
+
+from app.models import (
+    Budget,
+    BudgetComposition,
+    BudgetDomain,
+    BudgetService,
+    Project,
+)
+
+
+# ============================================================
+# PROJETOS
+# ============================================================
+
+
+class ProjectSerializer(serializers.ModelSerializer):
+    # O modelo guarda a descrição no campo "name".
+    description = serializers.CharField(
+        source="name",
+        max_length=200,
+    )
+    budget_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Project
+        fields = (
+            "id",
+            "code",
+            "description",
+            "budget_count",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "created_at", "updated_at")
+
+    def get_budget_count(self, project) -> int:
+        annotated = getattr(project, "budget_count", None)
+        if annotated is not None:
+            return annotated
+        return project.budgets.count()
+
+
+# ============================================================
+# ORÇAMENTOS
+# ============================================================
+
+
+class BudgetDomainSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BudgetDomain
+        fields = ("id", "highway", "initial_km", "final_km", "snv")
+        read_only_fields = ("id",)
+
+    def validate(self, attrs):
+        initial_km = attrs.get("initial_km")
+        final_km = attrs.get("final_km")
+
+        if (
+            initial_km is not None
+            and final_km is not None
+            and final_km < initial_km
+        ):
+            raise serializers.ValidationError(
+                {"final_km": "O km final não pode ser menor que o inicial."}
+            )
+
+        return attrs
+
+
+class BudgetCompositionSerializer(serializers.ModelSerializer):
+    budget_bdi_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = BudgetComposition
+        fields = (
+            "id",
+            "label",
+            "composition_id",
+            "reference_base_date",
+            "factor",
+            "budget_bdi_id",
+        )
+        read_only_fields = ("id", "label")
+
+    def validate_budget_bdi_id(self, value):
+        if value is None:
+            return value
+
+        budget = self.context["budget"]
+
+        if not budget.budget_bdis.filter(pk=value).exists():
+            raise serializers.ValidationError(
+                "O BDI informado não pertence a este orçamento."
+            )
+
+        return value
+
+
+class BudgetServiceSerializer(serializers.ModelSerializer):
+    compositions = BudgetCompositionSerializer(
+        many=True,
+        read_only=True,
+    )
+
+    class Meta:
+        model = BudgetService
+        fields = (
+            "id",
+            "label",
+            "code",
+            "description",
+            "unit",
+            "quantity",
+            "compositions",
+        )
+        read_only_fields = ("id", "label", "compositions")
+
+
+# Campos que definem a base de preços: mudá-los muda todos os valores.
+PRICE_BASE_FIELDS = (
+    "source_file_uf",
+    "methodology",
+    "type_system",
+    "monetary_base_date",
+)
+
+# Transições de status permitidas. FINALIZED não sai mais.
+STATUS_TRANSITIONS = {
+    Budget.Status.DRAFT: {Budget.Status.ACTIVE},
+    Budget.Status.ACTIVE: {Budget.Status.DRAFT, Budget.Status.FINALIZED},
+    Budget.Status.FINALIZED: set(),
+}
+
+
+class BudgetSerializer(serializers.ModelSerializer):
+    project_id = serializers.IntegerField(read_only=True)
+    domains = BudgetDomainSerializer(
+        source="budget_domains",
+        many=True,
+        required=False,
+    )
+
+    class Meta:
+        model = Budget
+        fields = (
+            "id",
+            "project_id",
+            "description",
+            "source_file_uf",
+            "methodology",
+            "type_system",
+            "monetary_base_date",
+            "status",
+            "domains",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = ("id", "project_id", "created_at", "updated_at")
+
+    def validate_source_file_uf(self, value):
+        value = value.strip().upper()
+
+        if len(value) != 2 or not value.isalpha():
+            raise serializers.ValidationError(
+                "Informe a UF com duas letras."
+            )
+
+        return value
+
+    def validate_status(self, value):
+        if self.instance is None:
+            if value != Budget.Status.DRAFT:
+                raise serializers.ValidationError(
+                    "Um orçamento novo começa como rascunho (DRAFT)."
+                )
+            return value
+
+        current = self.instance.status
+
+        if value != current and value not in STATUS_TRANSITIONS[current]:
+            raise serializers.ValidationError(
+                f"Transição de status não permitida: {current} → {value}."
+            )
+
+        return value
+
+    def validate(self, attrs):
+        budget = self.instance
+
+        if budget is not None and budget.status == Budget.Status.ACTIVE:
+            changed = [
+                field
+                for field in PRICE_BASE_FIELDS
+                if field in attrs and attrs[field] != getattr(budget, field)
+            ]
+
+            if changed:
+                raise serializers.ValidationError(
+                    {
+                        field: (
+                            "Não pode mudar com o orçamento ativo. "
+                            "Volte-o para rascunho antes."
+                        )
+                        for field in changed
+                    }
+                )
+
+        return attrs
+
+    def create(self, validated_data):
+        domains = validated_data.pop("budget_domains", [])
+        budget = Budget.objects.create(**validated_data)
+        self._replace_domains(budget, domains)
+        return budget
+
+    def update(self, instance, validated_data):
+        domains = validated_data.pop("budget_domains", None)
+
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+
+        instance.save()
+
+        # A lista de trechos, quando enviada, substitui a anterior.
+        if domains is not None:
+            self._replace_domains(instance, domains)
+
+        return instance
+
+    @staticmethod
+    def _replace_domains(budget, domains):
+        budget.budget_domains.all().delete()
+
+        BudgetDomain.objects.bulk_create(
+            BudgetDomain(budget=budget, **domain)
+            for domain in domains
+        )
+
+
+class BudgetDetailSerializer(BudgetSerializer):
+    services = BudgetServiceSerializer(many=True, read_only=True)
+
+    class Meta(BudgetSerializer.Meta):
+        fields = BudgetSerializer.Meta.fields + ("services",)

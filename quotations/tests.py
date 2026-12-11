@@ -46,6 +46,7 @@ class QuotationTestBase(TestCase):
         )
 
         self.project = Project.objects.create(
+            code="PRJ-QUO-1",
             name="Projeto de Teste",
         )
 
@@ -232,6 +233,7 @@ class BudgetQuotationTests(QuotationTestBase):
         )
 
         another_project = Project.objects.create(
+            code="PRJ-QUO-2",
             name="Outro Projeto",
         )
 
