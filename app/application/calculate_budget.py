@@ -26,6 +26,8 @@ class CalculateBudget:
         issues: list[ValidationIssue] = []
         service_results: list[ServiceItemResult] = []
 
+        issues.extend(_reference_date_conflicts(request))
+
         for service in request.services:
             composition_results: list[CompositionResult] = []
 
@@ -113,3 +115,36 @@ class CalculateBudget:
             services=tuple(service_results),
         )
         return calculation_id, budget, issues
+
+
+def _reference_date_conflicts(
+    request: BudgetCalculationRequest,
+) -> list[ValidationIssue]:
+    """Uma composição usa uma só data-base de referência no orçamento."""
+    first_date: dict[str, str] = {}
+    issues: list[ValidationIssue] = []
+
+    for service in request.services:
+        for item in service.compositions:
+            known = first_date.setdefault(
+                item.composition_id,
+                item.reference_base_date,
+            )
+            if known != item.reference_base_date:
+                issues.append(
+                    ValidationIssue(
+                        code="COMPOSITION_REFERENCE_DATE_CONFLICT",
+                        severity="CRITICAL",
+                        entity="CompositionItem",
+                        entity_id=item.composition_id,
+                        message=(
+                            f"A composição {item.composition_id} aparece com "
+                            f"datas-base de referência {known} e "
+                            f"{item.reference_base_date}. Use a mesma em "
+                            "todo o orçamento."
+                        ),
+                    )
+                )
+
+    return issues
+

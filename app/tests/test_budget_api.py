@@ -314,6 +314,96 @@ class BudgetContentTests(BudgetApiTestCase):
             "0919013",
         )
 
+    def add_composition(self, service, composition_id, reference_base_date):
+        return self.client.post(
+            f"/services/{service['id']}/compositions",
+            {
+                "composition_id": composition_id,
+                "reference_base_date": reference_base_date,
+                "factor": "1",
+            },
+            format="json",
+        )
+
+    def test_same_composition_keeps_one_reference_date_in_the_budget(self):
+        first = self.add_service("S1")
+        second = self.add_service("S2")
+
+        self.assertEqual(
+            self.add_composition(first, "4915757", "2023-07-01").status_code,
+            201,
+        )
+
+        # Mesma data-base em outro serviço: aceita.
+        self.assertEqual(
+            self.add_composition(second, "4915757", "2023-07-01").status_code,
+            201,
+        )
+
+        response = self.add_composition(second, "4915757", "2017-01-01")
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn(
+            "já está neste orçamento com data-base de referência 07/2023",
+            str(response.json()),
+        )
+        self.assertEqual(
+            BudgetComposition.objects.filter(composition_id="4915757").count(),
+            2,
+        )
+
+        # Outras composições continuam livres para usar outra data-base.
+        self.assertEqual(
+            self.add_composition(second, "1416201", "2017-01-01").status_code,
+            201,
+        )
+
+    def test_same_composition_in_another_budget_may_use_another_date(self):
+        service = self.add_service()
+        self.add_composition(service, "4915757", "2023-07-01")
+
+        other = self.create_budget(self.project["id"])
+        other_service = self.client.post(
+            f"/budgets/{other['id']}/services",
+            {"code": "S1", "description": "Roçada", "unit": "ha", "quantity": "1"},
+            format="json",
+        ).json()
+
+        self.assertEqual(
+            self.add_composition(other_service, "4915757", "2017-01-01").status_code,
+            201,
+        )
+
+    def test_patch_cannot_split_reference_dates_of_a_composition(self):
+        service = self.add_service()
+        first = self.add_composition(service, "4915757", "2023-07-01").json()
+        self.add_composition(service, "4915757", "2023-07-01")
+
+        response = self.client.patch(
+            f"/budget-compositions/{first['id']}",
+            {"reference_base_date": "2017-01-01"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+
+        # Sozinha no orçamento, a composição pode trocar de data-base.
+        lonely = self.add_composition(service, "1416201", "2023-07-01").json()
+        response = self.client.patch(
+            f"/budget-compositions/{lonely['id']}",
+            {"reference_base_date": "2017-01-01"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+        # Trocar só o fator não esbarra na regra.
+        response = self.client.patch(
+            f"/budget-compositions/{first['id']}",
+            {"factor": "2"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
     def test_bdi_from_another_budget_is_rejected(self):
         service = self.add_service()
         other_budget = Budget.objects.create(

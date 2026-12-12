@@ -88,6 +88,52 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("id", "label")
 
+    def validate(self, attrs):
+        """Uma composição tem uma só data-base de referência no orçamento.
+
+        A data-base de referência escolhe a estrutura (quantidades e
+        produção) da composição. Se cada serviço pudesse usar uma, a mesma
+        composição teria custos diferentes no mesmo orçamento; os preços já
+        são únicos pela data-base monetária do orçamento.
+        """
+        attrs = super().validate(attrs)
+
+        instance = self.instance
+        composition_id = attrs.get(
+            "composition_id",
+            instance.composition_id if instance else None,
+        )
+        reference_base_date = attrs.get(
+            "reference_base_date",
+            instance.reference_base_date if instance else None,
+        )
+
+        others = self.context["budget"].compositions.filter(
+            composition_id=composition_id,
+        )
+        if instance is not None:
+            others = others.exclude(pk=instance.pk)
+
+        conflict = (
+            others.exclude(reference_base_date=reference_base_date)
+            .order_by("reference_base_date")
+            .first()
+        )
+
+        if conflict is not None:
+            existing = conflict.reference_base_date.strftime("%m/%Y")
+            raise serializers.ValidationError(
+                {
+                    "reference_base_date": [
+                        f"A composição {composition_id} já está neste "
+                        f"orçamento com data-base de referência {existing}. "
+                        "Use a mesma data-base em todos os serviços."
+                    ]
+                }
+            )
+
+        return attrs
+
     def validate_budget_bdi_id(self, value):
         if value is None:
             return value
