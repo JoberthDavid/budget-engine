@@ -4,11 +4,13 @@ from rest_framework.response import Response
 
 from bdi.models import BDI, BDIMethod
 from bdi.api.serializers import (
+    BDICalculateSerializer,
     BDICreateSerializer,
     BDIResponseSerializer,
     BDIUpdateSerializer,
     BDIMethodCreateSerializer,
     BDIMethodResponseSerializer,
+    bdi_result_data,
 )
 from bdi.services.bdi_service import (
     BDIService,
@@ -25,6 +27,7 @@ from bdi.api.permissions import (
     HasBDIListScope,
     HasBDIMethodScope,
     HasBDIObjectScope,
+    HasBDIReadScope,
 )
 
 
@@ -125,3 +128,19 @@ def list_bdi_methods(request):
         BDIMethodResponseSerializer(method).data,
         status=status.HTTP_201_CREATED,
     )
+
+
+@api_view(["POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBDIReadScope])
+def calculate_bdi_view(request):
+    """Calcula o BDI das parcelas enviadas, sem gravar nada."""
+    serializer = BDICalculateSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+
+    result, error = bdi_result_data(serializer.validated_data["quotas"])
+
+    if error:
+        return Response({"detail": error}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response(result)

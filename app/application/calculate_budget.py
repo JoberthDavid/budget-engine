@@ -10,14 +10,24 @@ from app.domain.models import (
     ServiceItemResult,
     ValidationIssue,
 )
+from app.ports.bdi_provider import BDIProviderPort, BudgetBDIFactor
 from app.ports.composition_calculator import CompositionCalculatorPort
+
+CENTS = Decimal("0.01")
 
 
 class CalculateBudget:
     """Caso de uso do cálculo oficial do Budget."""
 
-    def __init__(self, composition_calculator: CompositionCalculatorPort) -> None:
+    def __init__(
+        self,
+        composition_calculator: CompositionCalculatorPort,
+        bdi_provider: BDIProviderPort | None = None,
+    ) -> None:
         self._composition_calculator = composition_calculator
+        # Sem provedor (testes antigos, chamadas sem orçamento gravado),
+        # nenhuma composição recebe BDI.
+        self._bdi_provider = bdi_provider
 
     def execute(
         self, request: BudgetCalculationRequest
@@ -27,6 +37,7 @@ class CalculateBudget:
         service_results: list[ServiceItemResult] = []
 
         issues.extend(_reference_date_conflicts(request))
+        bdis = self._load_bdis(request, issues)
 
         for service in request.services:
             composition_results: list[CompositionResult] = []
@@ -56,9 +67,24 @@ class CalculateBudget:
                     )
                     continue
 
-                total_cost = (calculated.unit_cost * item.factor * service.quantity).quantize(
-                    Decimal("0.01")
-                )
+                total_cost = (calculated.unit_cost * item.factor * service.quantity).quantize(CENTS)
+                bdi = bdis.get(item.budget_bdi_id) if item.budget_bdi_id else None
+                multiplier = bdi.pv_over_cd if bdi else Decimal("1")
+
+                if not item.budget_bdi_id:
+                    issues.append(
+                        ValidationIssue(
+                            code="COMPOSITION_WITHOUT_BDI",
+                            severity="WARNING",
+                            entity="CompositionItem",
+                            entity_id=item.composition_id,
+                            message=(
+                                f"A composição {item.composition_id} do serviço "
+                                f"{service.code} está sem BDI: o preço é o custo direto."
+                            ),
+                        )
+                    )
+
                 composition_results.append(
                     CompositionResult(
                         composition_id=item.composition_id,
@@ -66,12 +92,22 @@ class CalculateBudget:
                         factor=item.factor,
                         unit_cost=calculated.unit_cost,
                         total_cost=total_cost,
+                        budget_bdi_id=item.budget_bdi_id,
+                        bdi_percent=bdi.bdi_over_cd if bdi else None,
+                        unit_price=(calculated.unit_cost * multiplier).quantize(CENTS),
+                        total_price=(total_cost * multiplier).quantize(CENTS),
                     )
                 )
 
             service_total = sum((x.total_cost for x in composition_results), Decimal("0.00"))
+            service_price = sum((x.total_price or x.total_cost for x in composition_results), Decimal("0.00"))
             unit_cost = (
-                (service_total / service.quantity).quantize(Decimal("0.01"))
+                (service_total / service.quantity).quantize(CENTS)
+                if service.quantity > 0
+                else Decimal("0.00")
+            )
+            unit_price = (
+                (service_price / service.quantity).quantize(CENTS)
                 if service.quantity > 0
                 else Decimal("0.00")
             )
@@ -97,6 +133,8 @@ class CalculateBudget:
                     unit_cost=unit_cost,
                     total_cost=service_total,
                     compositions=tuple(composition_results),
+                    unit_price=unit_price,
+                    total_price=service_price,
                 )
             )
 
@@ -104,6 +142,7 @@ class CalculateBudget:
             return calculation_id, None, issues
 
         total = sum((s.total_cost for s in service_results), Decimal("0.00"))
+        total_price = sum((s.total_price or s.total_cost for s in service_results), Decimal("0.00"))
         budget = CalculatedBudget(
             id=request.budget_id or str(uuid4()),
             project_id=request.project_id,
@@ -113,8 +152,60 @@ class CalculateBudget:
             monetary_base_date=request.monetary_base_date,
             total_cost=total,
             services=tuple(service_results),
+            total_price=total_price,
+            total_bdi=total_price - total,
         )
         return calculation_id, budget, issues
+
+    def _load_bdis(
+        self,
+        request: BudgetCalculationRequest,
+        issues: list[ValidationIssue],
+    ) -> dict[str, BudgetBDIFactor]:
+        """Calcula uma vez cada BDI usado; vínculo inválido é issue crítica."""
+        ids = {
+            item.budget_bdi_id
+            for service in request.services
+            for item in service.compositions
+            if item.budget_bdi_id
+        }
+        bdis: dict[str, BudgetBDIFactor] = {}
+
+        if not ids:
+            return bdis
+
+        if self._bdi_provider is None:
+            issues.append(
+                ValidationIssue(
+                    code="BDI_UNAVAILABLE",
+                    severity="CRITICAL",
+                    entity="BudgetBDI",
+                    entity_id=",".join(sorted(ids)),
+                    message="Os BDIs do orçamento não puderam ser lidos.",
+                )
+            )
+            return bdis
+
+        for budget_bdi_id in sorted(ids):
+            try:
+                bdis[budget_bdi_id] = self._bdi_provider.factor(
+                    budget_id=request.budget_id,
+                    budget_bdi_id=budget_bdi_id,
+                )
+            except NotImplementedError:
+                raise
+            except Exception as exc:
+                issues.append(
+                    ValidationIssue(
+                        code="BDI_CALCULATION_ERROR",
+                        severity="CRITICAL",
+                        entity="BudgetBDI",
+                        entity_id=budget_bdi_id,
+                        message=str(exc),
+                    )
+                )
+
+        return bdis
 
 
 def _reference_date_conflicts(

@@ -15,6 +15,7 @@ from app.api.budget_views import (
 )
 from app.api.views import calculate_budget, health
 from bdi.api.views import (
+    calculate_bdi_view,
     get_bdi,
     list_bdis,
     list_bdi_methods,
@@ -30,6 +31,7 @@ urlpatterns = [
     path("health", health, name="health"),
     path("bdi", list_bdis, name="list-bdis"),
     path("bdi/methods", list_bdi_methods, name="list-bdi-methods"),
+    path("bdi/calculate", calculate_bdi_view, name="calculate-bdi"),
     path("bdi/<int:bdi_id>", get_bdi, name="get-bdi"),
     path("budgets/calculate", calculate_budget, name="calculate-budget"),
     path("projects", projects, name="projects"),

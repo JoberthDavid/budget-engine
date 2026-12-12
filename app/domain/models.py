@@ -10,6 +10,8 @@ class CompositionItemInput:
     composition_id: str
     reference_base_date: str
     factor: Decimal
+    # Vínculo de BDI do orçamento (BudgetBDI); None = sem BDI.
+    budget_bdi_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,11 @@ class CompositionResult:
     factor: Decimal
     unit_cost: Decimal
     total_cost: Decimal
+    # Preço com BDI. Sem BDI, o preço é o próprio custo (BDI 0 %).
+    budget_bdi_id: str | None = None
+    bdi_percent: Decimal | None = None
+    unit_price: Decimal | None = None
+    total_price: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +68,8 @@ class ServiceItemResult:
     unit_cost: Decimal
     total_cost: Decimal
     compositions: tuple[CompositionResult, ...]
+    unit_price: Decimal | None = None
+    total_price: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -73,3 +82,6 @@ class CalculatedBudget:
     monetary_base_date: str
     total_cost: Decimal
     services: tuple[ServiceItemResult, ...]
+    total_price: Decimal | None = None
+    # total_price - total_cost
+    total_bdi: Decimal | None = None

@@ -458,3 +458,93 @@ def test_calculate_rejects_invalid_type_system():
 
     assert response.status_code == 400
     assert response.json()["code"] == "INVALID_REQUEST"
+
+
+def test_calculate_maps_bdi_and_returns_prices():
+    budget = CalculatedBudget(
+        id="10",
+        project_id="1",
+        source_file_uf="DF",
+        methodology="SC",
+        type_system="ON",
+        monetary_base_date="2017-01-01",
+        total_cost=Decimal("1000.00"),
+        total_price=Decimal("1110.00"),
+        total_bdi=Decimal("110.00"),
+        services=(
+            ServiceItemResult(
+                id="100",
+                code="S-01",
+                description="Roçada",
+                unit="m²",
+                quantity=Decimal("10"),
+                unit_cost=Decimal("100.00"),
+                total_cost=Decimal("1000.00"),
+                unit_price=Decimal("111.00"),
+                total_price=Decimal("1110.00"),
+                compositions=(
+                    CompositionResult(
+                        composition_id="1416201",
+                        reference_base_date="2023-07-01",
+                        factor=Decimal("1"),
+                        unit_cost=Decimal("100.00"),
+                        total_cost=Decimal("1000.00"),
+                        budget_bdi_id="5",
+                        bdi_percent=Decimal("11.0000"),
+                        unit_price=Decimal("111.00"),
+                        total_price=Decimal("1110.00"),
+                    ),
+                ),
+            ),
+        ),
+    )
+    calculate_budget = Mock()
+    calculate_budget.execute.return_value = ("CALC-001", budget, [])
+
+    response = _ApiClient(calculate_budget).post(
+        "/budgets/calculate",
+        json={
+            "budget_id": "10",
+            "project_id": "1",
+            "source_file_uf": "DF",
+            "methodology": "SC",
+            "type_system": "ON",
+            "monetary_base_date": "2017-01-01",
+            "services": [
+                {
+                    "id": "100",
+                    "code": "S-01",
+                    "description": "Roçada",
+                    "unit": "m²",
+                    "quantity": "10",
+                    "compositions": [
+                        {
+                            "composition_id": "1416201",
+                            "reference_base_date": "2023-07-01",
+                            "factor": "1",
+                            "budget_bdi_id": "5",
+                        },
+                        {
+                            "composition_id": "0307731",
+                            "reference_base_date": "2023-07-01",
+                            "factor": "1",
+                            "budget_bdi_id": None,
+                        },
+                    ],
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    request = calculate_budget.execute.call_args.args[0]
+    assert [item.budget_bdi_id for item in request.services[0].compositions] == ["5", None]
+
+    body = response.json()["budget"]
+    assert body["total_price"] == "1110.00"
+    assert body["total_bdi"] == "110.00"
+    assert body["services"][0]["total_price"] == "1110.00"
+    composition = body["services"][0]["compositions"][0]
+    assert composition["budget_bdi_id"] == "5"
+    assert composition["bdi_percent"] == "11.0000"
+    assert composition["unit_price"] == "111.00"

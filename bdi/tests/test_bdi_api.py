@@ -583,3 +583,59 @@ class BDIAPITestCase(TestCase):
         )
 
         self.assertEqual(response.status_code, 403)
+
+
+class BDICalculationAPITestCase(TestCase):
+    # Mesmo cenário (BDI com AC 3 % e lucro 8 %), sem herdar os testes.
+    setUp = BDIAPITestCase.setUp
+    authenticate_with_scope = BDIAPITestCase.authenticate_with_scope
+
+    def test_get_bdi_returns_result(self):
+        self.authenticate_with_scope("bdi:read")
+
+        response = self.client.get(f"/bdi/{self.bdi.id}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["result"]["pv_over_cd"], "1.110000")
+        self.assertEqual(response.data["result"]["bdi_over_cd"], "11.0000")
+        self.assertIsNone(response.data["result_error"])
+
+    def test_calculate_without_saving(self):
+        self.authenticate_with_scope("bdi:read")
+
+        response = self.client.post(
+            "/bdi/calculate",
+            {
+                "quotas": [
+                    {"description": "LUCRO", "percentage": "10", "group": "D"},
+                ]
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["pv_over_cd"], "1.100000")
+        self.assertEqual(response.data["groups"][0]["group"], "D")
+
+    def test_calculate_rejects_impossible_bdi(self):
+        self.authenticate_with_scope("bdi:read")
+
+        response = self.client.post(
+            "/bdi/calculate",
+            {"quotas": [{"description": "RISCOS", "percentage": "100"}]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("100 %", response.data["detail"])
+
+    def test_calculate_requires_read_scope(self):
+        self.authenticate_with_scope("bdi:create")
+
+        response = self.client.post(
+            "/bdi/calculate",
+            {"quotas": [{"description": "LUCRO", "percentage": "10"}]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)

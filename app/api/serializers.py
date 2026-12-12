@@ -12,6 +12,12 @@ class CompositionItemInputSerializer(serializers.Serializer):
         decimal_places=None,
         coerce_to_string=False,
     )
+    # Vínculo de BDI do orçamento (budget_bdi_id do budget-engine).
+    budget_bdi_id = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+    )
 
 
 class ServiceItemInputSerializer(serializers.Serializer):
@@ -64,6 +70,10 @@ class CompositionResultResponseSerializer(serializers.Serializer):
     factor = serializers.DecimalField(max_digits=None, decimal_places=None)
     unit_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
     total_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
+    budget_bdi_id = serializers.CharField(allow_null=True)
+    bdi_percent = serializers.DecimalField(max_digits=None, decimal_places=None, allow_null=True)
+    unit_price = serializers.DecimalField(max_digits=None, decimal_places=None)
+    total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
 
 
 class ServiceItemResultResponseSerializer(serializers.Serializer):
@@ -74,6 +84,8 @@ class ServiceItemResultResponseSerializer(serializers.Serializer):
     quantity = serializers.DecimalField(max_digits=None, decimal_places=None)
     unit_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
     total_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
+    unit_price = serializers.DecimalField(max_digits=None, decimal_places=None)
+    total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
     compositions = CompositionResultResponseSerializer(many=True)
 
 
@@ -89,6 +101,8 @@ class CalculatedBudgetResponseSerializer(serializers.Serializer):
     type_system = serializers.ChoiceField(choices=("ON", "DS", "NA"))
     monetary_base_date = serializers.RegexField(YEAR_MONTH_DAY_PATTERN)
     total_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
+    total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
+    total_bdi = serializers.DecimalField(max_digits=None, decimal_places=None)
     services = ServiceItemResultResponseSerializer(many=True)
 
 

@@ -12,6 +12,11 @@ def map_composition_item(
         composition_id=item["composition_id"],
         reference_base_date=item["reference_base_date"],
         factor=item["factor"],
+        budget_bdi_id=(
+            str(item["budget_bdi_id"])
+            if item.get("budget_bdi_id") not in (None, "")
+            else None
+        ),
     )
 
 

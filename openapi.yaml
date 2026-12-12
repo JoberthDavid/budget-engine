@@ -61,6 +61,46 @@ paths:
                 properties:
                   detail:
                     type: string
+  /bdi/calculate:
+    post:
+      summary: Calcula o BDI das parcelas enviadas, sem gravar
+      operationId: calculateBdi
+      description: >
+        Mesma fórmula do campo result de /bdi/{bdi_id}. Usado pela tela de
+        BDI durante a edição. Requer o escopo bdi:read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quotas]
+              properties:
+                quotas:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [description, percentage]
+                    properties:
+                      id:
+                        type: integer
+                        nullable: true
+                      group:
+                        type: string
+                      description:
+                        type: string
+                      percentage:
+                        type: string
+      responses:
+        '200':
+          description: Resultado do BDI.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BDIResult'
+        '400':
+          description: Parcelas inválidas ou que não formam um BDI (denominador <= 0).
   /budgets/calculate:
     post:
       summary: Calcula oficialmente um orçamento
@@ -114,6 +154,62 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BDIQuota'
+        result:
+          description: Calculado das parcelas a cada leitura; null se elas não formam um BDI.
+          allOf:
+            - $ref: '#/components/schemas/BDIResult'
+          nullable: true
+        result_error:
+          type: string
+          nullable: true
+
+    BDIResult:
+      type: object
+      description: >
+        PV/CD = (1 + L + AC - Sm*L) / (1 - Sm - R - S - T); preço com BDI =
+        custo x pv_over_cd. Percentuais em % (8 = 8 %).
+      required: [pv_over_cd, bdi_over_cd, bdi_over_pv, quotas, groups, total_pv_percent, total_cd_percent]
+      properties:
+        pv_over_cd:
+          type: string
+          example: '1.224524'
+        bdi_over_cd:
+          type: string
+        bdi_over_pv:
+          type: string
+        quotas:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+                nullable: true
+              group:
+                type: string
+              description:
+                type: string
+              parameter:
+                type: string
+              pv_percent:
+                type: string
+              cd_percent:
+                type: string
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              group:
+                type: string
+              pv_percent:
+                type: string
+              cd_percent:
+                type: string
+        total_pv_percent:
+          type: string
+        total_cd_percent:
+          type: string
 
     BDIMethod:
       type: object
@@ -206,6 +302,10 @@ components:
           oneOf:
             - type: number
             - type: string
+        budget_bdi_id:
+          description: Vínculo de BDI do orçamento (BudgetBDI). Ausente ou null = sem BDI (issue WARNING).
+          type: string
+          nullable: true
 
     BudgetOverrides:
       type: object
@@ -296,6 +396,12 @@ components:
           pattern: '^\d{4}-(0[1-9]|1[0-2])-01$'
         total_cost:
           type: string
+        total_price:
+          type: string
+          description: Soma dos preços com BDI.
+        total_bdi:
+          type: string
+          description: total_price - total_cost.
         services:
           type: array
           items:
@@ -319,6 +425,10 @@ components:
           type: string
         total_cost:
           type: string
+        unit_price:
+          type: string
+        total_price:
+          type: string
         compositions:
           type: array
           items:
@@ -338,6 +448,18 @@ components:
           type: string
         total_cost:
           type: string
+        budget_bdi_id:
+          type: string
+          nullable: true
+        bdi_percent:
+          type: string
+          nullable: true
+          description: BDI sobre o custo direto, em %.
+        unit_price:
+          type: string
+        total_price:
+          type: string
+          description: total_cost x pv_over_cd do BDI (sem BDI, igual ao custo).
 
     ValidationIssue:
       type: object

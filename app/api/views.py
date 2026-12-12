@@ -3,6 +3,7 @@ from functools import lru_cache
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
+from app.adapters.bdi_provider import DjangoBDIProvider
 from app.adapters.composition_engine import CompositionEngineAdapter
 from app.api.mappers import map_budget_calculation_request
 from app.api.serializers import (
@@ -14,7 +15,11 @@ from app.application.calculate_budget import CalculateBudget
 
 @lru_cache(maxsize=1)
 def get_calculate_budget() -> CalculateBudget:
-    return CalculateBudget(CompositionEngineAdapter())
+    return CalculateBudget(CompositionEngineAdapter(), DjangoBDIProvider())
+
+
+def _or(value, default):
+    return default if value is None else value
 
 
 @api_view(["GET"])
@@ -48,6 +53,8 @@ def calculate_budget(request):
             "type_system": budget.type_system,
             "monetary_base_date": budget.monetary_base_date,
             "total_cost": budget.total_cost,
+            "total_price": _or(budget.total_price, budget.total_cost),
+            "total_bdi": _or(budget.total_bdi, 0),
             "services": [
                 {
                     "id": service.id,
@@ -57,6 +64,8 @@ def calculate_budget(request):
                     "quantity": service.quantity,
                     "unit_cost": service.unit_cost,
                     "total_cost": service.total_cost,
+                    "unit_price": _or(service.unit_price, service.unit_cost),
+                    "total_price": _or(service.total_price, service.total_cost),
                     "compositions": [
                         {
                             "composition_id": composition.composition_id,
@@ -64,6 +73,10 @@ def calculate_budget(request):
                             "factor": composition.factor,
                             "unit_cost": composition.unit_cost,
                             "total_cost": composition.total_cost,
+                            "budget_bdi_id": composition.budget_bdi_id,
+                            "bdi_percent": composition.bdi_percent,
+                            "unit_price": _or(composition.unit_price, composition.unit_cost),
+                            "total_price": _or(composition.total_price, composition.total_cost),
                         }
                         for composition in service.compositions
                     ],

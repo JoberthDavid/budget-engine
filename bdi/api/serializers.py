@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from bdi.services.bdi_calculation import BDICalculationError, calculate_bdi
+
 from bdi.models import BDI, BDIMethod
 
 
@@ -39,6 +41,43 @@ class BDIQuotaResponseSerializer(serializers.Serializer):
     base = serializers.CharField()
 
 
+class BDIQuotaResultSerializer(serializers.Serializer):
+    id = serializers.IntegerField(allow_null=True)
+    group = serializers.CharField()
+    description = serializers.CharField()
+    parameter = serializers.DecimalField(max_digits=None, decimal_places=None)
+    pv_percent = serializers.DecimalField(max_digits=None, decimal_places=None)
+    cd_percent = serializers.DecimalField(max_digits=None, decimal_places=None)
+
+
+class BDIGroupResultSerializer(serializers.Serializer):
+    group = serializers.CharField()
+    pv_percent = serializers.DecimalField(max_digits=None, decimal_places=None)
+    cd_percent = serializers.DecimalField(max_digits=None, decimal_places=None)
+
+
+class BDIResultSerializer(serializers.Serializer):
+    """Resultado do cálculo (bdi.services.bdi_calculation)."""
+
+    pv_over_cd = serializers.DecimalField(max_digits=None, decimal_places=None)
+    bdi_over_cd = serializers.DecimalField(max_digits=None, decimal_places=None)
+    bdi_over_pv = serializers.DecimalField(max_digits=None, decimal_places=None)
+    quotas = BDIQuotaResultSerializer(many=True)
+    groups = BDIGroupResultSerializer(many=True)
+    total_pv_percent = serializers.DecimalField(max_digits=None, decimal_places=None)
+    total_cd_percent = serializers.DecimalField(max_digits=None, decimal_places=None)
+
+
+def bdi_result_data(quotas):
+    """(resultado, erro): o resultado serializado, ou None e a mensagem."""
+    try:
+        result = calculate_bdi(quotas)
+    except BDICalculationError as exc:
+        return None, str(exc)
+
+    return BDIResultSerializer(result.as_dict()).data, None
+
+
 class BDIResponseSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     name = serializers.CharField()
@@ -46,6 +85,45 @@ class BDIResponseSerializer(serializers.Serializer):
     method = BDIMethodResponseSerializer()
     observation = serializers.CharField()
     quotas = BDIQuotaResponseSerializer(many=True)
+    # Calculado das parcelas a cada leitura; null se elas não formam um BDI.
+    result = serializers.SerializerMethodField()
+    result_error = serializers.SerializerMethodField()
+
+    def _result(self, bdi):
+        cache = self.context.setdefault("_bdi_results", {})
+        if bdi.pk not in cache:
+            cache[bdi.pk] = bdi_result_data(bdi.quotas.all())
+        return cache[bdi.pk]
+
+    def get_result(self, bdi):
+        return self._result(bdi)[0]
+
+    def get_result_error(self, bdi):
+        return self._result(bdi)[1]
+
+
+class BDICalculateSerializer(serializers.Serializer):
+    """Parcelas para calcular sem gravar (a tela de BDI, durante a edição)."""
+
+    quotas = serializers.ListField(
+        child=serializers.DictField(),
+        allow_empty=False,
+    )
+
+    def validate_quotas(self, quotas):
+        validated = []
+        for quota in quotas:
+            item = BDIQuotaCalculateItemSerializer(data=quota)
+            item.is_valid(raise_exception=True)
+            validated.append(item.validated_data)
+        return validated
+
+
+class BDIQuotaCalculateItemSerializer(serializers.Serializer):
+    id = serializers.IntegerField(required=False, allow_null=True)
+    group = serializers.CharField(max_length=100, allow_blank=True, required=False, default="")
+    description = serializers.CharField(max_length=200)
+    percentage = serializers.DecimalField(max_digits=12, decimal_places=6)
 
 
 class BDIQuotaInputSerializer(serializers.Serializer):
