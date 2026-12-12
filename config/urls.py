@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from app.api.abc_views import budget_abc_compositions
 from app.api.budget_views import (
     budget_bdi_detail,
     budget_bdis,
@@ -60,5 +61,10 @@ urlpatterns = [
     path("ner/stations", list_ner_stations, name="list-ner-stations"),
     path("ner/calculations", create_ner_calculation, name="create-ner-calculation"),
     path("budgets/<int:budget_id>/ner", budget_ner, name="budget-ner"),
+    path(
+        "budgets/<int:budget_id>/abc/compositions",
+        budget_abc_compositions,
+        name="budget-abc-compositions",
+    ),
     path("occurrences/", include("occurrences.api.urls")),
 ]

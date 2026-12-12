@@ -134,8 +134,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HttpError'
+  /budgets/{budget_id}/abc/compositions:
+    get:
+      summary: Curva ABC das composições do orçamento
+      operationId: budgetAbcCompositions
+      description: >
+        Calcula o orçamento gravado, com o BDI de cada composição, agrupa
+        pela composição e ordena pelo custo total. O item que cruza um
+        limite fica na classe desse limite. Com issue CRITICAL não há
+        curva (curve null). Escopo budgets:budgets:read.
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+        - {name: a_limit, in: query, required: false, schema: {type: string, default: '80'}}
+        - {name: b_limit, in: query, required: false, schema: {type: string, default: '95'}}
+      responses:
+        '200':
+          description: Curva, ou curve null com as issues do cálculo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AbcCompositionsResponse'
+        '400':
+          description: Limites inválidos (precisam respeitar 0 < A < B <= 100).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HttpError'
+        '404':
+          description: Orçamento não encontrado.
 components:
   schemas:
+    AbcCompositionsResponse:
+      type: object
+      required: [budget_id, calculation_id, monetary_base_date, curve, issues]
+      properties:
+        budget_id: {type: integer}
+        calculation_id: {type: string}
+        monetary_base_date: {type: string, format: date}
+        curve:
+          oneOf:
+            - $ref: '#/components/schemas/AbcCompositionCurve'
+            - type: 'null'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationIssue'
+    AbcCompositionCurve:
+      type: object
+      required: [a_limit, b_limit, total_cost, total_price, composition_count, classes, items]
+      properties:
+        a_limit: {type: string}
+        b_limit: {type: string}
+        total_cost: {type: string}
+        total_price: {type: string}
+        composition_count: {type: integer}
+        classes:
+          type: array
+          items:
+            type: object
+            required: [classification, count, total_cost, participation]
+            properties:
+              classification: {type: string, enum: [A, B, C]}
+              count: {type: integer}
+              total_cost: {type: string}
+              participation: {type: string, description: Percentual (0 a 100).}
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AbcCompositionItem'
+    AbcCompositionItem:
+      type: object
+      required: [order, composition_id, reference_base_date, quantity, unit_cost, total_cost, total_price,
+                 participation, accumulated_participation, classification, service_codes]
+      properties:
+        order: {type: integer}
+        composition_id: {type: string}
+        reference_base_date: {type: string, format: date}
+        quantity: {type: string, description: Soma de quantidade do serviço × fator.}
+        unit_cost: {type: string}
+        total_cost: {type: string}
+        total_price: {type: string, description: Custo com o BDI de cada linha.}
+        participation: {type: string, description: Percentual do custo total (0 a 100).}
+        accumulated_participation: {type: string}
+        classification: {type: string, enum: [A, B, C]}
+        service_codes:
+          type: array
+          items: {type: string}
     BDI:
       type: object
       required: [id, name, slug, method, observation, quotas]
