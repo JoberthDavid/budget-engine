@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import include, path
 
 from app.api.abc_views import budget_abc_compositions
+from app.api.schedule_views import budget_schedule
 from app.api.budget_views import (
     budget_bdi_detail,
     budget_bdis,
@@ -62,5 +63,6 @@ urlpatterns = [
         budget_abc_compositions,
         name="budget-abc-compositions",
     ),
+    path("budgets/<int:budget_id>/schedule", budget_schedule, name="budget-schedule"),
     path("occurrences/", include("occurrences.api.urls")),
 ]

@@ -309,3 +309,74 @@ class BudgetComposition(models.Model):
 
     def __str__(self):
         return f"{self.label} - {self.composition_id}"
+
+
+class BudgetSchedule(models.Model):
+    """Cronograma físico-financeiro do orçamento (UC-06).
+
+    O prazo é contado em meses a partir do mês de início. A distribuição
+    mensal de cada serviço fica em BudgetScheduleDistribution; os valores
+    em reais não são gravados: saem do cálculo do orçamento.
+    """
+
+    budget = models.OneToOneField(
+        Budget,
+        on_delete=models.CASCADE,
+        related_name="schedule",
+    )
+
+    duration_months = models.PositiveSmallIntegerField()
+
+    # Sempre o primeiro dia do mês de início.
+    start_month = models.DateField()
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    class Meta:
+        db_table = "budget_schedules"
+
+    def __str__(self):
+        return f"Cronograma do orçamento {self.budget_id}"
+
+
+class BudgetScheduleDistribution(models.Model):
+    """Percentual de execução de um serviço em um mês do cronograma."""
+
+    schedule = models.ForeignKey(
+        BudgetSchedule,
+        on_delete=models.CASCADE,
+        related_name="distributions",
+    )
+
+    service = models.ForeignKey(
+        BudgetService,
+        on_delete=models.CASCADE,
+        related_name="schedule_distributions",
+    )
+
+    # 1 = mês de início.
+    month = models.PositiveSmallIntegerField()
+
+    percentage = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+    )
+
+    class Meta:
+        db_table = "budget_schedule_distributions"
+        ordering = ["service_id", "month"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["schedule", "service", "month"],
+                name="unique_schedule_service_month",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.service_id} mês {self.month}: {self.percentage} %"

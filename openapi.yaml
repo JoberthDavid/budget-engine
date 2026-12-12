@@ -162,8 +162,136 @@ paths:
                 $ref: '#/components/schemas/HttpError'
         '404':
           description: Orçamento não encontrado.
+  /budgets/{budget_id}/schedule:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Cronograma físico-financeiro do orçamento
+      operationId: getBudgetSchedule
+      description: >
+        Prazo, início e percentuais mensais de cada serviço, com os valores
+        mensais e acumulados calculados sobre o preço com BDI. Sem cronograma,
+        schedule é null. Com issue CRITICAL no cálculo, values e totals são
+        null. Escopo budgets:budgets:read.
+      responses:
+        '200':
+          description: Cronograma, ou schedule null.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetScheduleResponse'
+        '404':
+          description: Orçamento não encontrado.
+    put:
+      summary: Cria ou substitui o cronograma
+      operationId: putBudgetSchedule
+      description: >
+        Cada lista de percentuais tem um valor por mês e soma 100 %. O serviço
+        que não vem em distributions mantém a distribuição gravada se ela
+        tiver o mesmo número de meses; senão recebe a distribuição uniforme.
+        Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BudgetScheduleInput'
+      responses:
+        '200':
+          description: Cronograma gravado, no formato do GET.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetScheduleResponse'
+        '400':
+          description: Distribuição inválida (quantidade de meses, soma, serviço de outro orçamento).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HttpError'
+        '409':
+          description: Orçamento finalizado.
+    delete:
+      summary: Apaga o cronograma
+      operationId: deleteBudgetSchedule
+      responses:
+        '204':
+          description: Apagado.
+        '409':
+          description: Orçamento finalizado.
 components:
   schemas:
+    BudgetScheduleInput:
+      type: object
+      required: [duration_months, start_month]
+      properties:
+        duration_months: {type: integer, minimum: 1, maximum: 120}
+        start_month: {type: string, description: 'AAAA-MM ou AAAA-MM-DD; vale o mês.'}
+        distributions:
+          type: array
+          items:
+            type: object
+            required: [service_id, percentages]
+            properties:
+              service_id: {type: integer}
+              percentages:
+                type: array
+                items: {type: string}
+    BudgetScheduleResponse:
+      type: object
+      required: [budget_id, monetary_base_date, schedule, issues]
+      properties:
+        budget_id: {type: integer}
+        calculation_id: {type: string}
+        monetary_base_date: {type: string, format: date}
+        schedule:
+          oneOf:
+            - $ref: '#/components/schemas/BudgetSchedule'
+            - type: 'null'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationIssue'
+    BudgetSchedule:
+      type: object
+      required: [duration_months, start_month, months, services, totals]
+      properties:
+        duration_months: {type: integer}
+        start_month: {type: string, format: date}
+        updated_at: {type: string, format: date-time}
+        months:
+          type: array
+          items:
+            type: object
+            properties:
+              number: {type: integer}
+              date: {type: string, format: date}
+              label: {type: string, example: JAN/27}
+        services:
+          type: array
+          items:
+            type: object
+            properties:
+              service_id: {type: integer}
+              code: {type: string}
+              description: {type: string}
+              unit: {type: string}
+              quantity: {type: string}
+              total_value: {type: [string, 'null'], description: Preço com BDI do serviço.}
+              percentages: {type: array, items: {type: string}}
+              values: {type: [array, 'null'], items: {type: string}}
+              default_distribution: {type: boolean, description: Sem distribuição gravada; usa a uniforme.}
+        totals:
+          oneOf:
+            - type: object
+              properties:
+                total_value: {type: string}
+                monthly_average: {type: string}
+                monthly_values: {type: array, items: {type: string}}
+                monthly_percentages: {type: array, items: {type: string}}
+                accumulated_values: {type: array, items: {type: string}}
+                accumulated_percentages: {type: array, items: {type: string}}
+            - type: 'null'
     AbcCompositionsResponse:
       type: object
       required: [budget_id, calculation_id, monetary_base_date, curve, issues]
