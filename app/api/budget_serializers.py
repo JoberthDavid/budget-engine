@@ -345,5 +345,22 @@ class BudgetDetailSerializer(BudgetSerializer):
         read_only=True,
     )
 
+    # Resumo do NER vinculado (detalhes em GET budgets/<id>/ner).
+    ner = serializers.SerializerMethodField()
+
     class Meta(BudgetSerializer.Meta):
-        fields = BudgetSerializer.Meta.fields + ("services", "bdis")
+        fields = BudgetSerializer.Meta.fields + ("services", "bdis", "ner")
+
+    def get_ner(self, budget):
+        workload = getattr(budget, "mowing_workload", None)
+
+        if workload is None:
+            return None
+
+        calculation = workload.calculation
+
+        return {
+            "calculation_id": calculation.pk,
+            "ner": calculation.ner,
+            "location_name": workload.location.name,
+        }

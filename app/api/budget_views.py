@@ -37,6 +37,8 @@ from rest_framework.decorators import (
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from ner.models import BudgetMowingWorkload
+
 from app.api.budget_permissions import (
     HasBudgetBDIScope,
     HasBudgetContentScope,
@@ -74,7 +76,10 @@ def _finalized_conflict():
 
 
 def _budget_detail_queryset():
-    return Budget.objects.prefetch_related(
+    return Budget.objects.select_related(
+        "mowing_workload__calculation",
+        "mowing_workload__location",
+    ).prefetch_related(
         "budget_domains",
         Prefetch(
             "services",
@@ -216,6 +221,7 @@ def budget_detail(request, budget_id):
             budget.services.all().delete()
             budget.budget_domains.all().delete()
             budget.budget_bdis.all().delete()
+            BudgetMowingWorkload.objects.filter(budget=budget).delete()
             budget.delete()
 
         return Response(status=status.HTTP_204_NO_CONTENT)
