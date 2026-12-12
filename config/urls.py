@@ -24,6 +24,12 @@ from bdi.api.views import (
 )
 from ner.api.budget_ner import budget_ner
 from ner.api.views import create_ner_calculation
+from quotations.api.views import (
+    budget_quotation_detail,
+    budget_quotations,
+    quotation_detail,
+    quotations,
+)
 
 
 urlpatterns = [
@@ -70,4 +76,12 @@ urlpatterns = [
     ),
     path("budgets/<int:budget_id>/schedule", budget_schedule, name="budget-schedule"),
     path("occurrences/", include("occurrences.api.urls")),
+    path("quotations", quotations, name="quotations"),
+    path("quotations/<int:quotation_id>", quotation_detail, name="quotation-detail"),
+    path("budgets/<int:budget_id>/quotations", budget_quotations, name="budget-quotations"),
+    path(
+        "budgets/<int:budget_id>/quotations/<int:link_id>",
+        budget_quotation_detail,
+        name="budget-quotation-detail",
+    ),
 ]

@@ -222,6 +222,7 @@ def budget_detail(request, budget_id):
             budget.budget_domains.all().delete()
             budget.budget_bdis.all().delete()
             BudgetMowingWorkload.objects.filter(budget=budget).delete()
+            budget.quotation_links.all().delete()
             budget.delete()
 
         return Response(status=status.HTTP_204_NO_CONTENT)

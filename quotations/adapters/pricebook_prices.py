@@ -1,0 +1,100 @@
+"""Preços SICRO de materiais lidos do pricebook-engine pelo gateway.
+
+Usa a operação buscar-valores-monetarios com o token de serviço do
+budget-engine (MANIFOLD_API_TOKEN), como o cálculo e o NER.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+from os import getenv
+
+import requests
+
+from quotations.domain.sicro import SicroPrice, SicroPriceError, SicroPricePort
+
+GATEWAY_PATH = "/api/integrations/pricebook-engine/buscar-valores-monetarios/"
+
+# Códigos por consulta (cabe na URL com folga).
+_BATCH = 50
+
+
+class PricebookMaterialPriceAdapter(SicroPricePort):
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        token: str | None = None,
+        timeout: float = 30.0,
+        session: requests.Session | None = None,
+    ) -> None:
+        self.base_url = (base_url if base_url is not None else getenv("MANIFOLD_API_BASE_URL", "")).rstrip("/")
+        self.token = token if token is not None else getenv("MANIFOLD_API_TOKEN", "")
+        self.timeout = timeout
+        self.session = session or requests.Session()
+
+    def prices(self, codes, *, uf, data_base):
+        found: dict[str, SicroPrice] = {}
+        unique = sorted(set(codes))
+
+        for start in range(0, len(unique), _BATCH):
+            batch = unique[start:start + _BATCH]
+            rows = self._get(
+                {
+                    "generic_item__in": ",".join(batch),
+                    "group": "MA",
+                    "source_file": data_base,
+                    "source_file_uf": uf.upper(),
+                    "limit": str(len(batch) * 4),
+                }
+            )
+            for price in rows:
+                found.setdefault(price.code, price)
+
+        return found
+
+    def latest(self, code):
+        rows = self._get({"generic_item__in": code, "group": "MA", "limit": "200"})
+        rows = [row for row in rows if row.code == code]
+        return max(rows, key=lambda row: (row.data_base, row.uf), default=None)
+
+    def _get(self, params: dict) -> list[SicroPrice]:
+        if not self.base_url or not self.token:
+            raise SicroPriceError(
+                "MANIFOLD_API_BASE_URL e MANIFOLD_API_TOKEN precisam estar configuradas "
+                "para ler os preços do pricebook-engine."
+            )
+
+        try:
+            response = self.session.get(
+                f"{self.base_url}{GATEWAY_PATH}",
+                params=params,
+                headers={"Accept": "application/json", "Authorization": f"Bearer {self.token}"},
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise SicroPriceError("Não foi possível consultar os preços SICRO no pricebook-engine.") from exc
+
+        if response.status_code in (401, 403):
+            raise SicroPriceError(
+                f"O manifold-api recusou o token de serviço do budget-engine (HTTP {response.status_code})."
+            )
+        if response.status_code >= 400:
+            raise SicroPriceError(f"Preços SICRO indisponíveis no pricebook-engine (HTTP {response.status_code}).")
+
+        try:
+            body = response.json()
+            rows = body["results"] if isinstance(body, dict) else body
+            return [
+                SicroPrice(
+                    code=str(row["generic_item"]),
+                    description=row.get("description") or "",
+                    unit=row.get("unit") or "",
+                    unit_price=Decimal(str(row["monetary_value"])),
+                    uf=str(row["source_file"]["uf"]).upper(),
+                    data_base=str(row["source_file"]["data_base"]),
+                )
+                for row in rows
+            ]
+        except (ValueError, KeyError, TypeError, InvalidOperation) as exc:
+            raise SicroPriceError("Resposta dos preços fora do contrato do pricebook-engine.") from exc

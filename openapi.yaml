@@ -255,8 +255,231 @@ paths:
           description: Apagado.
         '409':
           description: Orçamento finalizado.
+  /quotations:
+    get:
+      summary: Cotações de materiais
+      operationId: listQuotations
+      description: >
+        Cotações de fornecedores, por material (código SICRO). Com compare_uf
+        e compare_data_base, cada cotação traz o preço SICRO do material nessa
+        UF e data-base e a diferença (cotado − SICRO). Unidades diferentes não
+        são comparadas (comparable false). Se o pricebook-engine falhar, a lista
+        vem sem sicro e com sicro_error. Escopo quotations:quotations:read.
+      parameters:
+        - {name: material_code, in: query, required: false, schema: {type: string}}
+        - {name: supplier_id, in: query, required: false, schema: {type: integer}}
+        - {name: supplier_location_id, in: query, required: false, schema: {type: integer}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, VALID, EXPIRED, CANCELLED]}}
+        - {name: search, in: query, required: false, schema: {type: string}}
+        - {name: compare_uf, in: query, required: false, schema: {type: string}}
+        - {name: compare_data_base, in: query, required: false, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Cotações.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  compare:
+                    oneOf:
+                      - {type: object, properties: {uf: {type: string}, data_base: {type: string, format: date}}}
+                      - {type: 'null'}
+                  sicro_error: {type: [string, 'null']}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/Quotation'}
+    post:
+      summary: Cadastra uma cotação
+      operationId: createQuotation
+      description: >
+        O material é o código SICRO: a descrição e a unidade vêm do
+        pricebook-engine, na data-base mais recente. Sem unit, vale a unidade
+        SICRO. Registra que o local oferta o material. Escopo
+        quotations:quotations:create.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/QuotationInput'}
+      responses:
+        '201':
+          description: Cotação cadastrada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Quotation'}
+        '400':
+          description: Dados inválidos ou material fora do SICRO.
+        '502':
+          description: pricebook-engine indisponível.
+  /quotations/{quotation_id}:
+    parameters:
+      - {name: quotation_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Consulta uma cotação
+      operationId: getQuotation
+      responses:
+        '200':
+          description: Cotação.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Quotation'}
+        '404':
+          description: Não encontrada.
+    patch:
+      summary: Altera ou invalida uma cotação
+      operationId: updateQuotation
+      description: >
+        status CANCELLED ou EXPIRED invalida. Cotação usada em orçamento
+        (in_use) só muda notes (409). Escopo quotations:quotations:update.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                quoted_at: {type: string, format: date}
+                valid_until: {type: [string, 'null'], format: date}
+                unit_price: {type: string}
+                unit: {type: string}
+                status: {type: string, enum: [DRAFT, VALID, EXPIRED, CANCELLED]}
+                source_document: {type: string}
+                notes: {type: string}
+      responses:
+        '200':
+          description: Cotação alterada.
+        '409':
+          description: Cotação usada em orçamento.
+    delete:
+      summary: Exclui uma cotação
+      operationId: deleteQuotation
+      responses:
+        '204':
+          description: Excluída.
+        '409':
+          description: Cotação usada em orçamento.
+  /budgets/{budget_id}/quotations:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Pesquisa de preços do orçamento
+      operationId: listBudgetQuotations
+      description: >
+        Cotações usadas no orçamento, com os dados copiados no momento do
+        vínculo e a comparação com o SICRO na UF e na data-base monetária do
+        orçamento. Escopo budgets:budgets:read.
+      responses:
+        '200':
+          description: Pesquisa de preços.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  budget_id: {type: integer}
+                  budget_status: {type: string}
+                  compare: {type: object, properties: {uf: {type: string}, data_base: {type: string, format: date}}}
+                  sicro_error: {type: [string, 'null']}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/BudgetQuotation'}
+    post:
+      summary: Usa uma cotação no orçamento
+      operationId: addBudgetQuotation
+      description: >
+        Só cotação VALID. Copia fornecedor, local, material, preço e datas.
+        Orçamento finalizado responde 409. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quotation_id]
+              properties:
+                quotation_id: {type: integer}
+                notes: {type: string}
+      responses:
+        '201':
+          description: Cotação incluída na pesquisa.
+        '400':
+          description: Cotação inexistente ou não válida.
+        '409':
+          description: Orçamento finalizado ou cotação já incluída.
+  /budgets/{budget_id}/quotations/{link_id}:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      - {name: link_id, in: path, required: true, schema: {type: integer}}
+    delete:
+      summary: Tira a cotação da pesquisa do orçamento
+      operationId: deleteBudgetQuotation
+      responses:
+        '204':
+          description: Removida.
+        '409':
+          description: Orçamento finalizado.
 components:
   schemas:
+    SicroComparison:
+      type: [object, 'null']
+      properties:
+        uf: {type: string}
+        data_base: {type: string, format: date}
+        unit: {type: string}
+        unit_price: {type: string}
+        comparable: {type: boolean, description: false quando a unidade da cotação difere da SICRO.}
+        difference: {type: [string, 'null'], description: Cotado − SICRO.}
+        difference_percent: {type: [string, 'null']}
+    QuotationInput:
+      type: object
+      required: [supplier_location_id, material_code, quoted_at, unit_price]
+      properties:
+        supplier_location_id: {type: integer}
+        material_code: {type: string, description: Código SICRO do material.}
+        quoted_at: {type: string, format: date}
+        valid_until: {type: [string, 'null'], format: date}
+        unit_price: {type: string}
+        unit: {type: string}
+        status: {type: string, enum: [DRAFT, VALID], default: VALID}
+        source_document: {type: string}
+        notes: {type: string}
+    Quotation:
+      type: object
+      properties:
+        id: {type: integer}
+        material: {type: object, properties: {id: {type: integer}, code: {type: string}, description: {type: string}, unit: {type: string}}}
+        supplier: {type: object, properties: {id: {type: integer}, name: {type: string}, cnpj: {type: string}}}
+        supplier_location: {type: object, properties: {id: {type: integer}, name: {type: string}, municipality: {type: string}, state: {type: string}}}
+        quoted_at: {type: string, format: date}
+        valid_until: {type: [string, 'null'], format: date}
+        is_expired: {type: boolean, description: valid_until já passou.}
+        unit_price: {type: string}
+        unit: {type: string}
+        status: {type: string, enum: [DRAFT, VALID, EXPIRED, CANCELLED]}
+        source_document: {type: string}
+        notes: {type: string}
+        in_use: {type: boolean, description: Usada em algum orçamento.}
+        sicro: {$ref: '#/components/schemas/SicroComparison'}
+    BudgetQuotation:
+      type: object
+      properties:
+        id: {type: integer}
+        quotation_id: {type: integer}
+        material_code: {type: string}
+        material_description: {type: string}
+        supplier_name: {type: string}
+        supplier_cnpj: {type: string}
+        location_name: {type: string}
+        municipality: {type: string}
+        state: {type: string}
+        quoted_at: {type: string, format: date}
+        valid_until: {type: [string, 'null'], format: date}
+        unit_price: {type: string}
+        unit: {type: string}
+        source_document: {type: string}
+        notes: {type: string}
+        associated_at: {type: string, format: date-time}
+        sicro: {$ref: '#/components/schemas/SicroComparison'}
     AbcInputsResponse:
       type: object
       required: [budget_id, monetary_base_date, curve, issues, cache]
