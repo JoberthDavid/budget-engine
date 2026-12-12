@@ -4,7 +4,7 @@ import pytest
 import requests
 
 from quotations.adapters.pricebook_prices import GATEWAY_PATH, PricebookMaterialPriceAdapter
-from quotations.domain.sicro import SicroPriceError
+from quotations.domain.sicro import PricebookError
 
 
 class FakeResponse:
@@ -77,14 +77,52 @@ def test_latest_escolhe_a_data_base_mais_recente():
         FakeSession(FakeResponse(403, {})),
         FakeSession(FakeResponse(502, {})),
         FakeSession(FakeResponse(200, [{"generic_item": "M1"}])),
+        FakeSession(FakeResponse(200, "texto")),
         FakeSession(error=requests.ConnectionError()),
     ],
 )
 def test_erros_viram_sicro_price_error(session):
-    with pytest.raises(SicroPriceError):
+    with pytest.raises(PricebookError):
         adapter(session).prices(["M1"], uf="DF", data_base="2023-07-01")
 
 
 def test_sem_configuracao():
-    with pytest.raises(SicroPriceError):
+    with pytest.raises(PricebookError):
         PricebookMaterialPriceAdapter(base_url="", token="").latest("M1")
+
+
+def test_series_dos_indices():
+    from datetime import date
+
+    from quotations.adapters.pricebook_prices import INDEX_SERIES_PATH, PricebookAdjustmentIndexAdapter
+
+    session = FakeSession(FakeResponse(body={"results": [
+        {"id": 6, "name": "IGP-DI", "base_date": "1994-08-01", "discontinued_after": None, "aliases": []},
+        {"id": 20, "name": "ADP", "base_date": "2000-12-01", "discontinued_after": "2025-11-01", "aliases": []},
+    ]}))
+    series = PricebookAdjustmentIndexAdapter(base_url="http://gw", token="t", session=session).series()
+
+    assert session.calls[0][0] == f"http://gw{INDEX_SERIES_PATH}"
+    assert [(s.id, s.base_date, s.discontinued_after) for s in series] == [
+        (6, date(1994, 8, 1), None),
+        (20, date(2000, 12, 1), date(2025, 11, 1)),
+    ]
+
+
+def test_valores_dos_indices_pede_so_os_meses():
+    from datetime import date
+
+    from quotations.adapters.pricebook_prices import INDEX_VALUES_PATH, PricebookAdjustmentIndexAdapter
+
+    session = FakeSession(FakeResponse(body=[
+        {"id": 1, "index": 6, "name": "IGP-DI", "base_date": "1994-08-01", "month": "2023-07-01", "value": "1082.105"},
+    ]))
+    values = PricebookAdjustmentIndexAdapter(base_url="http://gw", token="t", session=session).values(
+        6, [date(2024, 5, 1), date(2023, 7, 1)]
+    )
+
+    url, kwargs = session.calls[0]
+    assert url == f"http://gw{INDEX_VALUES_PATH}"
+    assert kwargs["params"]["index"] == "6"
+    assert kwargs["params"]["month__in"] == "2023-07-01,2024-05-01"
+    assert values == {date(2023, 7, 1): Decimal("1082.105")}

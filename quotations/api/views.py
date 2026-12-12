@@ -3,7 +3,8 @@
 Cotações do fornecedor:
 
     GET    quotations             lista; com compare_uf e compare_data_base,
-                                  cada cotação traz o preço SICRO e a diferença
+                                  cada cotação traz o reajuste até a data-base,
+                                  o preço SICRO e a diferença
     POST   quotations             cadastra
     GET    quotations/<id>
     PATCH  quotations/<id>        altera; "status" CANCELLED ou EXPIRED invalida
@@ -19,6 +20,13 @@ Pesquisa de preços do orçamento (cotações usadas, com snapshot):
 O material é o código SICRO: a descrição e a unidade vêm do pricebook-engine
 (data-base mais recente), e a tabela de materiais local guarda uma cópia.
 Cadastrar a cotação registra que o local oferta o material.
+
+Reajuste: cada cotação tem uma série dos índices de reajustamento do DNIT
+(pricebook-engine; IGP-DI quando não informada). O preço cotado vai para a
+data-base por I(mês da data-base) / I(mês da cotação), e é esse preço
+reajustado que se compara com o SICRO. O reajuste é calculado a cada
+consulta, também na pesquisa do orçamento: o índice de uma data-base
+futura ainda pode não ter sido publicado.
 
 Cotação usada em orçamento só muda as observações e não pode ser excluída
 (409). Orçamento finalizado não muda a pesquisa (409).
@@ -42,13 +50,22 @@ from rest_framework.response import Response
 
 from app.models import Budget
 from occurrences.models import Material, SupplierLocation, SupplierLocationMaterial
-from quotations.adapters.pricebook_prices import PricebookMaterialPriceAdapter
+from quotations.adapters.pricebook_prices import (
+    PricebookAdjustmentIndexAdapter,
+    PricebookMaterialPriceAdapter,
+)
 from quotations.api.permissions import (
     HasBudgetQuotationScope,
     HasQuotationListScope,
     HasQuotationObjectScope,
 )
-from quotations.domain.sicro import SicroPriceError, compare
+from quotations.domain.adjustment import (
+    IndexSeries,
+    adjust,
+    default_series,
+    months_needed,
+)
+from quotations.domain.sicro import PricebookError, compare
 from quotations.models import BudgetQuotation, SupplierQuotation
 from security.authentication import ManifoldJWTAuthentication
 
@@ -59,6 +76,11 @@ IN_USE_DETAIL = "A cotação é usada em orçamento: só as observações podem 
 def get_sicro_prices():
     """Porta dos preços SICRO (trocada nos testes)."""
     return PricebookMaterialPriceAdapter()
+
+
+def get_adjustment_indexes():
+    """Porta dos índices de reajustamento (trocada nos testes)."""
+    return PricebookAdjustmentIndexAdapter()
 
 
 def _text(value):
@@ -88,6 +110,8 @@ class QuotationCreateSerializer(serializers.Serializer):
     )
     source_document = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # Série do reajuste; sem ela, IGP-DI.
+    adjustment_index_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
 
 class QuotationUpdateSerializer(serializers.Serializer):
@@ -98,6 +122,7 @@ class QuotationUpdateSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=SupplierQuotation.Status.choices, required=False)
     source_document = serializers.CharField(max_length=500, required=False, allow_blank=True)
     notes = serializers.CharField(required=False, allow_blank=True)
+    adjustment_index_id = serializers.IntegerField(min_value=1, required=False)
 
 
 class BudgetQuotationCreateSerializer(serializers.Serializer):
@@ -130,7 +155,33 @@ def _comparison_data(comparison):
     }
 
 
-def quotation_data(quotation: SupplierQuotation, comparison=None, *, in_use: bool | None = None) -> dict:
+def _adjustment_data(adjustment):
+    if adjustment is None:
+        return None
+    return {
+        "index_id": adjustment.index_id,
+        "index_name": adjustment.index_name,
+        "quotation_month": _date(adjustment.quotation_month),
+        "target_month": _date(adjustment.target_month),
+        "quotation_index": _text(adjustment.quotation_index),
+        "target_index": _text(adjustment.target_index),
+        "factor": _text(adjustment.factor),
+        "adjusted_unit_price": _text(adjustment.adjusted_unit_price),
+        "error": adjustment.error,
+    }
+
+
+def _index_data(index_id, name):
+    return {"id": index_id, "name": name} if index_id else None
+
+
+def quotation_data(
+    quotation: SupplierQuotation,
+    evaluation=(None, None),
+    *,
+    in_use: bool | None = None,
+) -> dict:
+    adjustment, comparison = evaluation
     location = quotation.supplier_location
     supplier = location.supplier
     today = date.today()
@@ -165,11 +216,14 @@ def quotation_data(quotation: SupplierQuotation, comparison=None, *, in_use: boo
         "in_use": (
             in_use if in_use is not None else quotation.budget_links.exists()
         ),
+        "adjustment_index": _index_data(quotation.adjustment_index_id, quotation.adjustment_index_name),
+        "adjustment": _adjustment_data(adjustment),
         "sicro": _comparison_data(comparison),
     }
 
 
-def link_data(link: BudgetQuotation, comparison=None) -> dict:
+def link_data(link: BudgetQuotation, evaluation=(None, None)) -> dict:
+    adjustment, comparison = evaluation
     return {
         "id": link.pk,
         "quotation_id": link.quotation_id,
@@ -187,27 +241,75 @@ def link_data(link: BudgetQuotation, comparison=None) -> dict:
         "source_document": link.source_document_snapshot,
         "notes": link.notes,
         "associated_at": link.associated_at.isoformat(),
+        "adjustment_index": _index_data(link.adjustment_index_id_snapshot, link.adjustment_index_name_snapshot),
+        "adjustment": _adjustment_data(adjustment),
         "sicro": _comparison_data(comparison),
     }
 
 
-def _comparisons(items, *, uf: str, data_base: str, code_of, price_of, unit_of):
-    """Preço SICRO de cada item; erro do pricebook vira mensagem."""
+def _evaluate(items, *, uf: str, target: date, code_of, price_of, unit_of, quoted_of, index_of):
+    """Reajuste até a data-base e comparação com o SICRO de cada item.
+
+    Uma consulta de preços SICRO para a lista, uma de séries e uma de
+    valores por série usada. Falha do pricebook vira mensagem, e a lista
+    sai sem o que faltou.
+    """
     if not items:
-        return {}, None
+        return {}, None, None
+
+    adjustments, adjustment_error = {}, None
+    try:
+        index_port = get_adjustment_indexes()
+        series = {item.id: item for item in index_port.series()} if any(index_of(i) for i in items) else {}
+        by_index: dict[int, list] = {}
+        for item in items:
+            if index_of(item):
+                by_index.setdefault(index_of(item), []).append(item)
+        for index_id, members in by_index.items():
+            item_series = series.get(index_id)
+            if item_series is None:
+                continue
+            months = sorted({m for member in members for m in months_needed(quoted_of(member), target)})
+            values = index_port.values(index_id, months)
+            for member in members:
+                adjustments[member.pk] = adjust(price_of(member), quoted_of(member), target, item_series, values)
+    except PricebookError as exc:
+        adjustments, adjustment_error = {}, str(exc)
+
+    comparisons, sicro_error = {}, None
     try:
         prices = get_sicro_prices().prices(
-            [code_of(item) for item in items], uf=uf, data_base=data_base
+            [code_of(item) for item in items], uf=uf, data_base=target.isoformat()
         )
-    except SicroPriceError as exc:
-        return {}, str(exc)
+    except PricebookError as exc:
+        prices, sicro_error = {}, str(exc)
 
-    result = {}
     for item in items:
         price = prices.get(code_of(item))
         if price is not None:
-            result[item.pk] = compare(price_of(item), unit_of(item), price)
-    return result, None
+            adjustment = adjustments.get(item.pk)
+            adjusted = adjustment.adjusted_unit_price if adjustment else None
+            comparisons[item.pk] = compare(adjusted, unit_of(item), price)
+
+    evaluations = {
+        item.pk: (adjustments.get(item.pk), comparisons.get(item.pk))
+        for item in items
+    }
+    return evaluations, sicro_error, adjustment_error
+
+
+def _series_for(index_id: int | None) -> IndexSeries:
+    """A série pedida, ou a padrão (IGP-DI). Erros: ValueError e PricebookError."""
+    series = get_adjustment_indexes().series()
+    if index_id is None:
+        chosen = default_series(series)
+        if chosen is None:
+            raise ValueError("A série padrão de reajuste (IGP-DI) não está cadastrada no pricebook-engine.")
+        return chosen
+    chosen = next((item for item in series if item.id == index_id), None)
+    if chosen is None:
+        raise ValueError(f"Série de índice {index_id} não encontrada no pricebook-engine.")
+    return chosen
 
 
 # ----------------------------------------------------------------------
@@ -256,30 +358,33 @@ def quotations(request):
 
     uf = (params.get("compare_uf") or "").strip().upper()
     data_base = (params.get("compare_data_base") or "").strip()
-    comparisons, sicro_error = {}, None
+    evaluations, sicro_error, adjustment_error = {}, None, None
     if uf and data_base:
         try:
-            date.fromisoformat(data_base)
+            target = date.fromisoformat(data_base)
         except ValueError:
             return Response(
                 {"detail": "compare_data_base precisa ser uma data (AAAA-MM-DD)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        comparisons, sicro_error = _comparisons(
+        evaluations, sicro_error, adjustment_error = _evaluate(
             items,
             uf=uf,
-            data_base=data_base,
+            target=target,
             code_of=lambda item: item.material.code,
             price_of=lambda item: item.unit_price,
             unit_of=lambda item: item.unit,
+            quoted_of=lambda item: item.quoted_at,
+            index_of=lambda item: item.adjustment_index_id,
         )
 
     return Response(
         {
             "compare": {"uf": uf, "data_base": data_base} if uf and data_base else None,
             "sicro_error": sicro_error,
+            "adjustment_error": adjustment_error,
             "results": [
-                quotation_data(item, comparisons.get(item.pk), in_use=item.pk in in_use)
+                quotation_data(item, evaluations.get(item.pk, (None, None)), in_use=item.pk in in_use)
                 for item in items
             ],
         }
@@ -301,7 +406,10 @@ def _create_quotation(request):
     code = data["material_code"].strip().upper()
     try:
         sicro = get_sicro_prices().latest(code)
-    except SicroPriceError as exc:
+        series = _series_for(data.get("adjustment_index_id"))
+    except ValueError as exc:
+        return Response({"adjustment_index_id": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+    except PricebookError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
     if sicro is None:
         return Response(
@@ -335,6 +443,8 @@ def _create_quotation(request):
                 status=data["status"],
                 source_document=data["source_document"],
                 notes=data["notes"],
+                adjustment_index_id=series.id,
+                adjustment_index_name=series.label,
             )
             quotation.save()
     except DjangoValidationError as exc:
@@ -370,6 +480,16 @@ def quotation_detail(request, quotation_id):
     if in_use and set(changes) - {"notes"}:
         return Response({"detail": IN_USE_DETAIL}, status=status.HTTP_409_CONFLICT)
 
+    if "adjustment_index_id" in changes:
+        try:
+            series = _series_for(changes.pop("adjustment_index_id"))
+        except ValueError as exc:
+            return Response({"adjustment_index_id": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
+        except PricebookError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        quotation.adjustment_index_id = series.id
+        quotation.adjustment_index_name = series.label
+
     for field, value in changes.items():
         setattr(quotation, field, value)
 
@@ -388,13 +508,15 @@ def quotation_detail(request, quotation_id):
 
 def _budget_links_response(budget: Budget) -> Response:
     links = list(budget.quotation_links.order_by("material_code_snapshot", "unit_price_snapshot", "id"))
-    comparisons, sicro_error = _comparisons(
+    evaluations, sicro_error, adjustment_error = _evaluate(
         links,
         uf=budget.source_file_uf.upper(),
-        data_base=budget.monetary_base_date.isoformat(),
+        target=budget.monetary_base_date,
         code_of=lambda link: link.material_code_snapshot,
         price_of=lambda link: link.unit_price_snapshot,
         unit_of=lambda link: link.unit_snapshot,
+        quoted_of=lambda link: link.quoted_at_snapshot,
+        index_of=lambda link: link.adjustment_index_id_snapshot,
     )
     return Response(
         {
@@ -405,7 +527,8 @@ def _budget_links_response(budget: Budget) -> Response:
                 "data_base": budget.monetary_base_date.isoformat(),
             },
             "sicro_error": sicro_error,
-            "results": [link_data(link, comparisons.get(link.pk)) for link in links],
+            "adjustment_error": adjustment_error,
+            "results": [link_data(link, evaluations.get(link.pk, (None, None))) for link in links],
         }
     )
 

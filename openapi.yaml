@@ -261,8 +261,9 @@ paths:
       operationId: listQuotations
       description: >
         Cotações de fornecedores, por material (código SICRO). Com compare_uf
-        e compare_data_base, cada cotação traz o preço SICRO do material nessa
-        UF e data-base e a diferença (cotado − SICRO). Unidades diferentes não
+        e compare_data_base, cada cotação traz o reajuste do preço até a
+        data-base pela sua série de índices (adjustment), o preço SICRO do
+        material nessa UF e data-base e a diferença (reajustado − SICRO). Unidades diferentes não
         são comparadas (comparable false). Se o pricebook-engine falhar, a lista
         vem sem sicro e com sicro_error. Escopo quotations:quotations:read.
       parameters:
@@ -286,6 +287,7 @@ paths:
                       - {type: object, properties: {uf: {type: string}, data_base: {type: string, format: date}}}
                       - {type: 'null'}
                   sicro_error: {type: [string, 'null']}
+                  adjustment_error: {type: [string, 'null'], description: Falha ao ler os índices no pricebook-engine.}
                   results:
                     type: array
                     items: {$ref: '#/components/schemas/Quotation'}
@@ -345,6 +347,7 @@ paths:
                 status: {type: string, enum: [DRAFT, VALID, EXPIRED, CANCELLED]}
                 source_document: {type: string}
                 notes: {type: string}
+                adjustment_index_id: {type: integer, description: Série do reajuste (pricebook-engine).}
       responses:
         '200':
           description: Cotação alterada.
@@ -380,6 +383,7 @@ paths:
                   budget_status: {type: string}
                   compare: {type: object, properties: {uf: {type: string}, data_base: {type: string, format: date}}}
                   sicro_error: {type: [string, 'null']}
+                  adjustment_error: {type: [string, 'null']}
                   results:
                     type: array
                     items: {$ref: '#/components/schemas/BudgetQuotation'}
@@ -420,6 +424,27 @@ paths:
           description: Orçamento finalizado.
 components:
   schemas:
+    IndexRef:
+      type: [object, 'null']
+      properties:
+        id: {type: integer}
+        name: {type: string, description: 'Ex.: "IGP-DI (08/1994 = 100)".'}
+    Adjustment:
+      type: [object, 'null']
+      description: >
+        Reajuste até a data-base: adjusted_unit_price = unit_price ×
+        target_index / quotation_index. Sem um dos índices, os valores vêm
+        nulos e error explica.
+      properties:
+        index_id: {type: integer}
+        index_name: {type: string}
+        quotation_month: {type: string, format: date}
+        target_month: {type: string, format: date}
+        quotation_index: {type: [string, 'null']}
+        target_index: {type: [string, 'null']}
+        factor: {type: [string, 'null']}
+        adjusted_unit_price: {type: [string, 'null']}
+        error: {type: [string, 'null']}
     SicroComparison:
       type: [object, 'null']
       properties:
@@ -428,7 +453,7 @@ components:
         unit: {type: string}
         unit_price: {type: string}
         comparable: {type: boolean, description: false quando a unidade da cotação difere da SICRO.}
-        difference: {type: [string, 'null'], description: Cotado − SICRO.}
+        difference: {type: [string, 'null'], description: Reajustado − SICRO; nula sem reajuste.}
         difference_percent: {type: [string, 'null']}
     QuotationInput:
       type: object
@@ -443,6 +468,9 @@ components:
         status: {type: string, enum: [DRAFT, VALID], default: VALID}
         source_document: {type: string}
         notes: {type: string}
+        adjustment_index_id:
+          type: [integer, 'null']
+          description: Série dos índices de reajustamento (pricebook-engine). Sem ela, IGP-DI.
     Quotation:
       type: object
       properties:
@@ -459,6 +487,8 @@ components:
         source_document: {type: string}
         notes: {type: string}
         in_use: {type: boolean, description: Usada em algum orçamento.}
+        adjustment_index: {$ref: '#/components/schemas/IndexRef'}
+        adjustment: {$ref: '#/components/schemas/Adjustment'}
         sicro: {$ref: '#/components/schemas/SicroComparison'}
     BudgetQuotation:
       type: object
@@ -479,6 +509,8 @@ components:
         source_document: {type: string}
         notes: {type: string}
         associated_at: {type: string, format: date-time}
+        adjustment_index: {$ref: '#/components/schemas/IndexRef'}
+        adjustment: {$ref: '#/components/schemas/Adjustment'}
         sicro: {$ref: '#/components/schemas/SicroComparison'}
     AbcInputsResponse:
       type: object

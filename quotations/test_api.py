@@ -10,7 +10,8 @@ from rest_framework.test import APIClient
 
 from app.models import Budget, Project
 from occurrences.models import Material, Supplier, SupplierLocation, SupplierLocationMaterial
-from quotations.domain.sicro import SicroPrice, SicroPriceError, compare
+from quotations.domain.adjustment import IndexSeries
+from quotations.domain.sicro import SicroPrice, PricebookError, compare
 from quotations.models import BudgetQuotation, SupplierQuotation
 
 ALL_SCOPES = (
@@ -41,7 +42,7 @@ class FakePrices:
     def prices(self, codes, *, uf, data_base):
         self.calls.append((tuple(sorted(set(codes))), uf, data_base))
         if self.error:
-            raise SicroPriceError(self.error)
+            raise PricebookError(self.error)
         return {
             code: self.table[(code, uf, data_base)]
             for code in codes
@@ -50,9 +51,50 @@ class FakePrices:
 
     def latest(self, code):
         if self.error:
-            raise SicroPriceError(self.error)
+            raise PricebookError(self.error)
         rows = [p for p in self.table.values() if p.code == code]
         return max(rows, key=lambda p: p.data_base, default=None)
+
+
+def month(text):
+    return date.fromisoformat(f"{text}-01")
+
+
+IGP_DI = IndexSeries(id=6, name="IGP-DI", base_date=month("1994-08"), discontinued_after=None)
+INCC = IndexSeries(id=7, name="INCC", base_date=month("1994-08"), discontinued_after=None)
+RUBBER = IndexSeries(id=31, name="Asfalto Borracha", base_date=month("2018-12"), discontinued_after=None)
+BINDERS = IndexSeries(
+    id=19, name="Ligantes Betuminosos", base_date=month("2000-12"), discontinued_after=month("2023-12")
+)
+OLD_IGP_DI = IndexSeries(
+    id=1, name="IGP-DI", base_date=month("1990-01"), discontinued_after=month("1994-07")
+)
+
+
+class FakeIndexes:
+    """Índices falsos: I(07/2023) = 1000 e I(05/2024) = 1100 no IGP-DI."""
+
+    def __init__(self):
+        self.table = {
+            IGP_DI.id: {month("2017-01"): Decimal("600"), month("2023-07"): Decimal("1000"),
+                        month("2024-05"): Decimal("1100")},
+            INCC.id: {month("2023-07"): Decimal("100"), month("2024-05"): Decimal("125")},
+            RUBBER.id: {month("2023-07"): Decimal("150")},
+            BINDERS.id: {month("2023-07"): Decimal("900"), month("2023-12"): Decimal("950")},
+        }
+        self.error = None
+        self.value_calls = []
+
+    def series(self):
+        if self.error:
+            raise PricebookError(self.error)
+        return [OLD_IGP_DI, IGP_DI, INCC, RUBBER, BINDERS]
+
+    def values(self, index_id, months):
+        if self.error:
+            raise PricebookError(self.error)
+        self.value_calls.append((index_id, tuple(months)))
+        return {m: v for m, v in self.table.get(index_id, {}).items() if m in months}
 
 
 class QuotationAPITestBase(TestCase):
@@ -76,6 +118,10 @@ class QuotationAPITestBase(TestCase):
             sicro("M0798", "86.93", unit="dm³", description="Apoio de neoprene"),
         ])
         patcher = patch("quotations.api.views.get_sicro_prices", return_value=self.prices)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.indexes = FakeIndexes()
+        patcher = patch("quotations.api.views.get_adjustment_indexes", return_value=self.indexes)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -192,9 +238,10 @@ class QuotationCrudTests(QuotationAPITestBase):
 
 
 class SicroComparisonTests(QuotationAPITestBase):
-    def test_compara_na_uf_e_data_base_pedidas(self):
-        self.create(unit_price="88.00")
-        self.create(material_code="M0191", unit_price="95.00")
+    def test_compara_o_preco_reajustado_com_o_sicro(self):
+        # 99 em 05/2024 × 1000/1100 = 90 em 07/2023; 104,50 → 95.
+        self.create(unit_price="99.00")
+        self.create(material_code="M0191", unit_price="104.50")
 
         body = self.client.get(
             "/quotations", {"compare_uf": "df", "compare_data_base": "2023-07-01"}
@@ -202,20 +249,36 @@ class SicroComparisonTests(QuotationAPITestBase):
 
         self.assertEqual(body["compare"], {"uf": "DF", "data_base": "2023-07-01"})
         self.assertIsNone(body["sicro_error"])
+        self.assertIsNone(body["adjustment_error"])
         sand, gravel = body["results"]
+        self.assertEqual(sand["adjustment_index"], {"id": 6, "name": "IGP-DI (08/1994 = 100)"})
+        self.assertEqual(
+            sand["adjustment"],
+            {
+                "index_id": 6, "index_name": "IGP-DI",
+                "quotation_month": "2024-05-01", "target_month": "2023-07-01",
+                "quotation_index": "1100", "target_index": "1000",
+                "factor": "0.909091", "adjusted_unit_price": "90.0000", "error": None,
+            },
+        )
         self.assertEqual(sand["sicro"]["unit_price"], "80.00")
-        self.assertEqual(sand["sicro"]["difference"], "8.0000")
-        self.assertEqual(sand["sicro"]["difference_percent"], "10.00")
+        self.assertEqual(sand["sicro"]["difference"], "10.0000")
+        self.assertEqual(sand["sicro"]["difference_percent"], "12.50")
+        self.assertEqual(gravel["adjustment"]["adjusted_unit_price"], "95.0000")
         self.assertEqual(gravel["sicro"]["difference_percent"], "-5.00")
+        # Uma consulta de valores para a série usada, com os meses necessários.
+        self.assertEqual(self.indexes.value_calls, [(6, (month("2023-07"), month("2024-05")))])
         # Uma consulta ao pricebook para a lista inteira.
         self.assertEqual(self.prices.calls, [(("M0028", "M0191"), "DF", "2023-07-01")])
 
-    def test_outra_data_base_muda_o_preco(self):
-        self.create(unit_price="66.00")
-        body = self.client.get(
+    def test_outra_data_base_muda_o_reajuste_e_o_sicro(self):
+        # 99 × 600/1100 = 54 em 01/2017; SICRO 60.
+        self.create(unit_price="99.00")
+        item = self.client.get(
             "/quotations", {"compare_uf": "DF", "compare_data_base": "2017-01-01"}
-        ).json()
-        self.assertEqual(body["results"][0]["sicro"]["difference_percent"], "10.00")
+        ).json()["results"][0]
+        self.assertEqual(item["adjustment"]["adjusted_unit_price"], "54.0000")
+        self.assertEqual(item["sicro"]["difference_percent"], "-10.00")
 
     def test_unidade_diferente_nao_e_comparavel(self):
         self.create(unit="t")
@@ -259,7 +322,7 @@ class BudgetQuotationTests(QuotationAPITestBase):
         return f"{base}/{link_id}" if link_id else base
 
     def test_usa_a_cotacao_no_orcamento_com_snapshot_e_comparacao(self):
-        quotation_id = self.create(unit_price="88.00").json()["id"]
+        quotation_id = self.create(unit_price="99.00").json()["id"]
 
         response = self.client.post(self.url(), {"quotation_id": quotation_id, "notes": "menor preço"}, format="json")
         self.assertEqual(response.status_code, 201, response.content)
@@ -271,11 +334,13 @@ class BudgetQuotationTests(QuotationAPITestBase):
         self.assertEqual(body["budget_status"], "DRAFT")
         self.assertEqual(body["compare"], {"uf": "DF", "data_base": "2023-07-01"})
         link = body["results"][0]
-        self.assertEqual(link["unit_price"], "88.000000")
+        self.assertEqual(link["unit_price"], "99.000000")
+        self.assertEqual(link["adjustment_index"]["name"], "IGP-DI (08/1994 = 100)")
+        self.assertEqual(link["adjustment"]["adjusted_unit_price"], "90.0000")
         self.assertEqual(link["supplier_name"], "Areal Lemos")
         self.assertEqual(link["material_description"], "Areia média")
         self.assertEqual(link["notes"], "menor preço")
-        self.assertEqual(link["sicro"]["difference_percent"], "10.00")
+        self.assertEqual(link["sicro"]["difference_percent"], "12.50")
 
     def test_cotacao_em_uso_so_muda_observacoes_e_nao_e_excluida(self):
         quotation_id = self.create().json()["id"]
@@ -334,3 +399,83 @@ class BudgetQuotationTests(QuotationAPITestBase):
         self.authenticate("budgets:budgets:read", "quotations:quotations:read")
         self.assertEqual(self.client.get(self.url()).status_code, 200)
         self.assertEqual(self.client.post(self.url(), {"quotation_id": quotation_id}, format="json").status_code, 403)
+
+
+class AdjustmentTests(QuotationAPITestBase):
+    def compared(self, data_base="2023-07-01", **overrides):
+        self.create(**overrides)
+        return self.client.get(
+            "/quotations", {"compare_uf": "DF", "compare_data_base": data_base}
+        ).json()
+
+    def test_serie_padrao_e_o_igp_di_em_vigor(self):
+        body = self.create().json()
+        self.assertEqual(body["adjustment_index"], {"id": 6, "name": "IGP-DI (08/1994 = 100)"})
+        self.assertIsNone(body["adjustment"])
+
+    def test_escolhe_outra_serie(self):
+        item = self.compared(adjustment_index_id=INCC.id, unit_price="100")["results"][0]
+        self.assertEqual(item["adjustment_index"]["id"], 7)
+        # 100 × 100/125.
+        self.assertEqual(item["adjustment"]["adjusted_unit_price"], "80.0000")
+        self.assertEqual(item["sicro"]["difference_percent"], "0.00")
+
+    def test_serie_inexistente_responde_400(self):
+        response = self.create(adjustment_index_id=999)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("999", response.json()["adjustment_index_id"][0])
+
+    def test_indices_fora_do_ar_no_cadastro_responde_502(self):
+        self.indexes.error = "Não foi possível ler os índices"
+        self.assertEqual(self.create().status_code, 502)
+
+    def test_mes_da_base_vale_100(self):
+        # Asfalto Borracha: dez/2018 = 100, sem valor gravado; 07/2023 = 150.
+        item = self.compared(adjustment_index_id=RUBBER.id, quoted_at="2018-12-20", unit_price="60")["results"][0]
+        self.assertEqual(item["adjustment"]["quotation_index"], "100")
+        self.assertEqual(item["adjustment"]["adjusted_unit_price"], "90.0000")
+
+    def test_mes_anterior_a_base_nao_reajusta(self):
+        item = self.compared(adjustment_index_id=RUBBER.id, quoted_at="2018-06-10")["results"][0]
+        self.assertIsNone(item["adjustment"]["adjusted_unit_price"])
+        self.assertIn("anterior à base", item["adjustment"]["error"])
+        # Sem reajuste, o SICRO aparece, mas sem diferença.
+        self.assertEqual(item["sicro"]["unit_price"], "80.00")
+        self.assertIsNone(item["sicro"]["difference"])
+
+    def test_data_base_sem_indice_publicado(self):
+        item = self.compared(data_base="2030-01-01")["results"][0]
+        self.assertIn("ainda não publicado", item["adjustment"]["error"])
+
+    def test_serie_descontinuada(self):
+        item = self.compared(adjustment_index_id=BINDERS.id, data_base="2024-05-01")["results"][0]
+        self.assertIn("descontinuada após 12/2023", item["adjustment"]["error"])
+
+    def test_indices_fora_do_ar_na_lista(self):
+        self.create()
+        self.indexes.error = "Não foi possível ler os índices de reajustamento (HTTP 502)."
+        body = self.client.get("/quotations", {"compare_uf": "DF", "compare_data_base": "2023-07-01"}).json()
+        self.assertIn("índices", body["adjustment_error"])
+        item = body["results"][0]
+        self.assertIsNone(item["adjustment"])
+        self.assertEqual(item["sicro"]["unit_price"], "80.00")
+        self.assertIsNone(item["sicro"]["difference"])
+
+    def test_troca_a_serie(self):
+        quotation_id = self.create().json()["id"]
+        response = self.client.patch(f"/quotations/{quotation_id}", {"adjustment_index_id": INCC.id}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["adjustment_index"]["id"], 7)
+
+    def test_cotacao_em_uso_nao_troca_a_serie(self):
+        quotation_id = self.create().json()["id"]
+        self.client.post(f"/budgets/{self.budget.pk}/quotations", {"quotation_id": quotation_id}, format="json")
+        response = self.client.patch(f"/quotations/{quotation_id}", {"adjustment_index_id": INCC.id}, format="json")
+        self.assertEqual(response.status_code, 409)
+
+    def test_pesquisa_do_orcamento_guarda_a_serie(self):
+        quotation_id = self.create(adjustment_index_id=INCC.id, unit_price="100").json()["id"]
+        self.client.post(f"/budgets/{self.budget.pk}/quotations", {"quotation_id": quotation_id}, format="json")
+        link = BudgetQuotation.objects.get()
+        self.assertEqual((link.adjustment_index_id_snapshot, link.adjustment_index_name_snapshot),
+                         (7, "INCC (08/1994 = 100)"))

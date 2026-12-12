@@ -1,9 +1,8 @@
 """Preço SICRO de um material e a comparação com uma cotação (UC-08).
 
-A comparação é direta: preço cotado − preço SICRO, na mesma unidade. Não
-há reajuste da data da cotação para a data-base nem conversão de unidade
-(caso de uso 8b): com unidades diferentes a cotação vem como não
-comparável.
+A comparação é preço reajustado para a data-base − preço SICRO, na mesma
+unidade (o reajuste está em adjustment.py). Não há conversão de unidade:
+com unidades diferentes a cotação vem como não comparável.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ CENTS = Decimal("0.01")
 PERCENT = Decimal("0.01")
 
 
-class SicroPriceError(Exception):
+class PricebookError(Exception):
     """O pricebook-engine não respondeu ou respondeu fora do contrato."""
 
 
@@ -57,9 +56,12 @@ def normalize_unit(unit: str) -> str:
     return _UNIT_ALIASES.get(value, value)
 
 
-def compare(unit_price: Decimal, unit: str, price: SicroPrice) -> SicroComparison:
+def compare(unit_price: Decimal | None, unit: str, price: SicroPrice) -> SicroComparison:
+    """unit_price: o preço já reajustado; None quando não houve reajuste."""
     if normalize_unit(unit) != normalize_unit(price.unit) or price.unit_price <= 0:
         return SicroComparison(price=price, comparable=False, difference=None, difference_percent=None)
+    if unit_price is None:
+        return SicroComparison(price=price, comparable=True, difference=None, difference_percent=None)
 
     difference = unit_price - price.unit_price
     return SicroComparison(

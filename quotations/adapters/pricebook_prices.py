@@ -1,25 +1,37 @@
-"""Preços SICRO de materiais lidos do pricebook-engine pelo gateway.
+"""Leituras do pricebook-engine pelo gateway, para as cotações (UC-08).
 
-Usa a operação buscar-valores-monetarios com o token de serviço do
-budget-engine (MANIFOLD_API_TOKEN), como o cálculo e o NER.
+- preços SICRO de materiais: buscar-valores-monetarios;
+- índices de reajustamento: listar-indices-reajustamento e
+  buscar-valores-indices.
+
+Usa o token de serviço do budget-engine (MANIFOLD_API_TOKEN), como o
+cálculo e o NER.
 """
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from os import getenv
 
 import requests
 
-from quotations.domain.sicro import SicroPrice, SicroPriceError, SicroPricePort
+from quotations.domain.adjustment import AdjustmentIndexPort, IndexSeries
+from quotations.domain.sicro import PricebookError, SicroPrice, SicroPricePort
 
 GATEWAY_PATH = "/api/integrations/pricebook-engine/buscar-valores-monetarios/"
+INDEX_SERIES_PATH = "/api/integrations/pricebook-engine/listar-indices-reajustamento/"
+INDEX_VALUES_PATH = "/api/integrations/pricebook-engine/buscar-valores-indices/"
 
 # Códigos por consulta (cabe na URL com folga).
 _BATCH = 50
 
+_CONTRACT_ERRORS = (ValueError, KeyError, TypeError, InvalidOperation)
 
-class PricebookMaterialPriceAdapter(SicroPricePort):
+
+class _PricebookReader:
+    what = "os dados"
+
     def __init__(
         self,
         *,
@@ -33,13 +45,49 @@ class PricebookMaterialPriceAdapter(SicroPricePort):
         self.timeout = timeout
         self.session = session or requests.Session()
 
+    def _rows(self, path: str, params: dict) -> list[dict]:
+        if not self.base_url or not self.token:
+            raise PricebookError(
+                "MANIFOLD_API_BASE_URL e MANIFOLD_API_TOKEN precisam estar configuradas "
+                f"para ler {self.what} do pricebook-engine."
+            )
+
+        try:
+            response = self.session.get(
+                f"{self.base_url}{path}",
+                params=params,
+                headers={"Accept": "application/json", "Authorization": f"Bearer {self.token}"},
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise PricebookError(f"Não foi possível consultar {self.what} no pricebook-engine.") from exc
+
+        if response.status_code in (401, 403):
+            raise PricebookError(
+                f"O manifold-api recusou o token de serviço do budget-engine (HTTP {response.status_code})."
+            )
+        if response.status_code >= 400:
+            raise PricebookError(
+                f"Não foi possível ler {self.what} no pricebook-engine (HTTP {response.status_code})."
+            )
+
+        try:
+            body = response.json()
+            return body["results"] if isinstance(body, dict) else body
+        except _CONTRACT_ERRORS as exc:
+            raise PricebookError(f"Resposta fora do contrato ao ler {self.what} do pricebook-engine.") from exc
+
+
+class PricebookMaterialPriceAdapter(_PricebookReader, SicroPricePort):
+    what = "os preços SICRO"
+
     def prices(self, codes, *, uf, data_base):
         found: dict[str, SicroPrice] = {}
         unique = sorted(set(codes))
 
         for start in range(0, len(unique), _BATCH):
             batch = unique[start:start + _BATCH]
-            rows = self._get(
+            rows = self._prices(
                 {
                     "generic_item__in": ",".join(batch),
                     "group": "MA",
@@ -54,37 +102,13 @@ class PricebookMaterialPriceAdapter(SicroPricePort):
         return found
 
     def latest(self, code):
-        rows = self._get({"generic_item__in": code, "group": "MA", "limit": "200"})
+        rows = self._prices({"generic_item__in": code, "group": "MA", "limit": "200"})
         rows = [row for row in rows if row.code == code]
         return max(rows, key=lambda row: (row.data_base, row.uf), default=None)
 
-    def _get(self, params: dict) -> list[SicroPrice]:
-        if not self.base_url or not self.token:
-            raise SicroPriceError(
-                "MANIFOLD_API_BASE_URL e MANIFOLD_API_TOKEN precisam estar configuradas "
-                "para ler os preços do pricebook-engine."
-            )
-
+    def _prices(self, params: dict) -> list[SicroPrice]:
+        rows = self._rows(GATEWAY_PATH, params)
         try:
-            response = self.session.get(
-                f"{self.base_url}{GATEWAY_PATH}",
-                params=params,
-                headers={"Accept": "application/json", "Authorization": f"Bearer {self.token}"},
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            raise SicroPriceError("Não foi possível consultar os preços SICRO no pricebook-engine.") from exc
-
-        if response.status_code in (401, 403):
-            raise SicroPriceError(
-                f"O manifold-api recusou o token de serviço do budget-engine (HTTP {response.status_code})."
-            )
-        if response.status_code >= 400:
-            raise SicroPriceError(f"Preços SICRO indisponíveis no pricebook-engine (HTTP {response.status_code}).")
-
-        try:
-            body = response.json()
-            rows = body["results"] if isinstance(body, dict) else body
             return [
                 SicroPrice(
                     code=str(row["generic_item"]),
@@ -96,5 +120,46 @@ class PricebookMaterialPriceAdapter(SicroPricePort):
                 )
                 for row in rows
             ]
-        except (ValueError, KeyError, TypeError, InvalidOperation) as exc:
-            raise SicroPriceError("Resposta dos preços fora do contrato do pricebook-engine.") from exc
+        except _CONTRACT_ERRORS as exc:
+            raise PricebookError("Resposta dos preços fora do contrato do pricebook-engine.") from exc
+
+
+class PricebookAdjustmentIndexAdapter(_PricebookReader, AdjustmentIndexPort):
+    what = "os índices de reajustamento"
+
+    def series(self):
+        rows = self._rows(INDEX_SERIES_PATH, {"limit": "500"})
+        try:
+            return [
+                IndexSeries(
+                    id=int(row["id"]),
+                    name=row["name"],
+                    base_date=date.fromisoformat(row["base_date"]),
+                    discontinued_after=(
+                        date.fromisoformat(row["discontinued_after"]) if row.get("discontinued_after") else None
+                    ),
+                )
+                for row in rows
+            ]
+        except _CONTRACT_ERRORS as exc:
+            raise PricebookError("Resposta das séries de índices fora do contrato do pricebook-engine.") from exc
+
+    def values(self, index_id, months):
+        if not months:
+            return {}
+        rows = self._rows(
+            INDEX_VALUES_PATH,
+            {
+                "index": str(index_id),
+                "month__in": ",".join(month.isoformat() for month in sorted(set(months))),
+                "limit": str(len(months) + 10),
+            },
+        )
+        try:
+            return {
+                date.fromisoformat(row["month"]): Decimal(str(row["value"]))
+                for row in rows
+                if int(row["index"]) == int(index_id)
+            }
+        except _CONTRACT_ERRORS as exc:
+            raise PricebookError("Resposta dos valores de índices fora do contrato do pricebook-engine.") from exc

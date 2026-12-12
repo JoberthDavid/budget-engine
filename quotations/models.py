@@ -55,6 +55,12 @@ class SupplierQuotation(models.Model):
     )
     notes = models.TextField(blank=True, default="")
 
+    # Série dos índices de reajustamento (pricebook-engine) que leva o
+    # preço do mês da cotação para a data-base. O nome é cópia, para exibir
+    # sem consultar o pricebook.
+    adjustment_index_id = models.PositiveIntegerField(null=True, blank=True)
+    adjustment_index_name = models.CharField(max_length=200, blank=True, default="")
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -180,6 +186,8 @@ class BudgetQuotation(models.Model):
         blank=True,
         default="",
     )
+    adjustment_index_id_snapshot = models.PositiveIntegerField(null=True, blank=True)
+    adjustment_index_name_snapshot = models.CharField(max_length=200, blank=True, default="")
 
     notes = models.TextField(blank=True, default="")
     associated_at = models.DateTimeField(auto_now_add=True)
@@ -230,6 +238,8 @@ class BudgetQuotation(models.Model):
                 "unit_price_snapshot",
                 "unit_snapshot",
                 "source_document_snapshot",
+                "adjustment_index_id_snapshot",
+                "adjustment_index_name_snapshot",
                 "associated_at",
             ]
 
@@ -295,6 +305,8 @@ class BudgetQuotation(models.Model):
                 self.unit_price_snapshot = quotation.unit_price
                 self.unit_snapshot = quotation.unit
                 self.source_document_snapshot = quotation.source_document
+                self.adjustment_index_id_snapshot = quotation.adjustment_index_id
+                self.adjustment_index_name_snapshot = quotation.adjustment_index_name
 
             self.full_clean()
             super().save(*args, **kwargs)
