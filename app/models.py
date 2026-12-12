@@ -380,3 +380,50 @@ class BudgetScheduleDistribution(models.Model):
 
     def __str__(self):
         return f"{self.service_id} mês {self.month}: {self.percentage} %"
+
+
+class CompositionInputsCache(models.Model):
+    """Insumos valorizados de uma composição, por unidade dela (UC-07).
+
+    Cache da curva ABC de insumos. A chave é a composição no seu contexto
+    (UF, metodologia, sistema, data-base de referência e monetária); a
+    quantidade no orçamento não entra, então a mesma linha serve a todos
+    os orçamentos. O payload é o ValuedComposition, com decimais em texto.
+    """
+
+    source_file_uf = models.CharField(max_length=2)
+    methodology = models.CharField(max_length=2)
+    type_system = models.CharField(max_length=2)
+    monetary_base_date = models.DateField()
+    composition_id = models.CharField(max_length=100)
+    reference_base_date = models.DateField()
+
+    payload = models.JSONField()
+
+    # Quando a valorização foi calculada; vale por ABC_INPUTS_CACHE_TTL_DAYS.
+    calculated_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "composition_inputs_cache"
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "source_file_uf",
+                    "methodology",
+                    "type_system",
+                    "monetary_base_date",
+                    "composition_id",
+                    "reference_base_date",
+                ],
+                name="unique_composition_inputs_context",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["monetary_base_date", "source_file_uf"]),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.composition_id} {self.reference_base_date:%m/%Y} "
+            f"({self.source_file_uf}, monetária {self.monetary_base_date:%m/%Y})"
+        )

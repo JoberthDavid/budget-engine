@@ -178,6 +178,11 @@ paths:
         - {name: group, in: query, required: false, schema: {type: string, enum: [MA, MO, EQ]}}
         - {name: a_limit, in: query, required: false, schema: {type: string, default: '80'}}
         - {name: b_limit, in: query, required: false, schema: {type: string, default: '95'}}
+        - name: refresh
+          in: query
+          required: false
+          description: true recalcula todas as composições, sem ler o cache, e regrava.
+          schema: {type: boolean, default: false}
       responses:
         '200':
           description: Curvas, ou curve null com as issues.
@@ -254,10 +259,17 @@ components:
   schemas:
     AbcInputsResponse:
       type: object
-      required: [budget_id, monetary_base_date, curve, issues]
+      required: [budget_id, monetary_base_date, curve, issues, cache]
       properties:
         budget_id: {type: integer}
         monetary_base_date: {type: string, format: date}
+        cache:
+          type: object
+          description: Composições distintas lidas do cache (hits) e calculadas agora (misses).
+          properties:
+            hits: {type: integer}
+            misses: {type: integer}
+            refreshed: {type: boolean}
         curve:
           oneOf:
             - type: object

@@ -119,3 +119,35 @@ class CompositionInputsPort:
         reference_base_date: str,
     ) -> ValuedComposition:
         raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class CompositionInputsKey:
+    """O que determina os insumos valorizados de uma composição.
+
+    A valorização é por unidade da composição: não depende da quantidade
+    no orçamento. A mesma chave serve a qualquer orçamento.
+    """
+
+    source_file_uf: str
+    methodology: str
+    type_system: str
+    monetary_base_date: str
+    composition_id: str
+    reference_base_date: str
+
+
+class CompositionInputsCachePort:
+    """Guarda os insumos valorizados de cada composição no seu contexto."""
+
+    def get_many(
+        self,
+        keys: list[CompositionInputsKey],
+    ) -> dict[CompositionInputsKey, ValuedComposition]:
+        raise NotImplementedError
+
+    def save_many(
+        self,
+        valued: dict[CompositionInputsKey, ValuedComposition],
+    ) -> None:
+        raise NotImplementedError

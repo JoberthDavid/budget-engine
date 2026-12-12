@@ -12,6 +12,11 @@ composições são somados por código e a curva é feita por grupo:
 A curva usa o custo direto, sem BDI. O FIC das composições incide sobre o
 custo de execução e não pertence a nenhum insumo: vem à parte, para
 conciliar a soma dos insumos com o custo direto do orçamento.
+
+A valorização de uma composição não depende da quantidade no orçamento:
+ela é guardada em cache pela composição no seu contexto (UF, metodologia,
+sistema, data-bases). Só o que falta no cache vai ao composition-engine;
+mudar quantidades ou fatores refaz apenas a soma.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ from app.application.abc_curve import (
 )
 from app.domain.models import BudgetCalculationRequest, ValidationIssue
 from app.ports.composition_calculator import (
+    CompositionInputsCachePort,
+    CompositionInputsKey,
     CompositionInputsPort,
     ValuedComposition,
 )
@@ -92,11 +99,28 @@ class AbcInputsResult:
     groups: tuple[AbcInputGroupCurve, ...]
 
 
+@dataclass(frozen=True)
+class CacheStats:
+    # Composições distintas lidas do cache e calculadas agora.
+    hits: int
+    misses: int
+    # O pedido ignorou o cache (recalcular).
+    refreshed: bool
+
+
 def value_compositions(
     request: BudgetCalculationRequest,
     port: CompositionInputsPort,
-) -> tuple[dict[tuple[str, str], ValuedComposition], list[ValidationIssue]]:
-    """Valoriza cada composição distinta (código e data-base) uma vez."""
+    cache: CompositionInputsCachePort | None = None,
+    *,
+    refresh: bool = False,
+) -> tuple[dict[tuple[str, str], ValuedComposition], list[ValidationIssue], CacheStats]:
+    """Valoriza cada composição distinta (código e data-base) uma vez.
+
+    Com cache, lê de uma vez o que já foi calculado e só chama o
+    composition-engine para o resto; o que foi calculado é gravado. Com
+    refresh, recalcula tudo e regrava. Erros não vão para o cache.
+    """
 
     keys = sorted(
         {
@@ -105,6 +129,29 @@ def value_compositions(
             for item in service.compositions
         }
     )
+
+    def cache_key(key: tuple[str, str]) -> CompositionInputsKey:
+        return CompositionInputsKey(
+            source_file_uf=request.source_file_uf,
+            methodology=request.methodology,
+            type_system=request.type_system,
+            monetary_base_date=request.monetary_base_date,
+            composition_id=key[0],
+            reference_base_date=key[1],
+        )
+
+    valued: dict[tuple[str, str], ValuedComposition] = {}
+    issues: list[ValidationIssue] = []
+
+    if cache is not None and not refresh and keys:
+        cached = cache.get_many([cache_key(key) for key in keys])
+        for key in keys:
+            composition = cached.get(cache_key(key))
+            if composition is not None:
+                valued[key] = composition
+
+    hits = len(valued)
+    missing = [key for key in keys if key not in valued]
 
     def value(key: tuple[str, str]):
         composition_id, reference_base_date = key
@@ -122,28 +169,30 @@ def value_compositions(
         except Exception as exc:  # noqa: BLE001 - vira issue, como no cálculo
             return key, None, exc
 
-    valued: dict[tuple[str, str], ValuedComposition] = {}
-    issues: list[ValidationIssue] = []
+    calculated: dict[tuple[str, str], ValuedComposition] = {}
 
-    if not keys:
-        return valued, issues
-
-    with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(keys))) as pool:
-        for key, result, error in pool.map(value, keys):
-            if error is not None:
-                issues.append(
-                    ValidationIssue(
-                        code="COMPOSITION_CALCULATION_ERROR",
-                        severity="CRITICAL",
-                        entity="CompositionItem",
-                        entity_id=key[0],
-                        message=str(error),
+    if missing:
+        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(missing))) as pool:
+            for key, result, error in pool.map(value, missing):
+                if error is not None:
+                    issues.append(
+                        ValidationIssue(
+                            code="COMPOSITION_CALCULATION_ERROR",
+                            severity="CRITICAL",
+                            entity="CompositionItem",
+                            entity_id=key[0],
+                            message=str(error),
+                        )
                     )
-                )
-            else:
-                valued[key] = result
+                else:
+                    calculated[key] = result
 
-    return valued, issues
+    if cache is not None and calculated:
+        cache.save_many({cache_key(key): result for key, result in calculated.items()})
+
+    valued.update(calculated)
+
+    return valued, issues, CacheStats(hits=hits, misses=len(missing), refreshed=refresh)
 
 
 def _empty_entry(item) -> dict:

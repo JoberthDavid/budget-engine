@@ -23,6 +23,7 @@ from rest_framework.response import Response
 
 from app.api.budget_permissions import _MethodScope
 from app.adapters.composition_engine import CompositionEngineAdapter
+from app.adapters.composition_inputs_cache import DjangoCompositionInputsCache
 from app.api.views import get_calculate_budget
 from app.application.abc_inputs import (
     GROUPS,
@@ -52,6 +53,11 @@ class HasBudgetABCScope(_MethodScope):
 def get_composition_inputs():
     """Porta dos insumos valorizados (trocada nos testes)."""
     return CompositionEngineAdapter()
+
+
+def get_composition_inputs_cache():
+    """Cache dos insumos valorizados por composição."""
+    return DjangoCompositionInputsCache()
 
 
 def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
@@ -270,7 +276,9 @@ def budget_abc_inputs(request, budget_id):
     """Curva ABC dos insumos, por grupo.
 
     Sem "group", devolve os três grupos de uma vez: a explosão de todas as
-    composições serve às três abas com uma só chamada. Com issue CRITICAL
+    composições serve às três abas com uma só chamada. A valorização de
+    cada composição vem do cache quando existe; "refresh=true" recalcula
+    tudo e regrava. Com issue CRITICAL
     (composição que não se calcula) não há curva: "curve" vem null.
     """
     budget = _load_budget(budget_id)
@@ -287,8 +295,15 @@ def budget_abc_inputs(request, budget_id):
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+    refresh = (request.query_params.get("refresh") or "").lower() in ("1", "true")
+
     calculation_request = budget_calculation_request(budget)
-    valued, issues = value_compositions(calculation_request, get_composition_inputs())
+    valued, issues, cache_stats = value_compositions(
+        calculation_request,
+        get_composition_inputs(),
+        get_composition_inputs_cache(),
+        refresh=refresh,
+    )
 
     result = (
         build_input_curves(calculation_request, valued, a_limit=a_limit, b_limit=b_limit)
@@ -303,6 +318,11 @@ def budget_abc_inputs(request, budget_id):
                 "monetary_base_date": budget.monetary_base_date.isoformat(),
                 "curve": _inputs_data(result, (group,) if group else GROUPS) if result else None,
                 "issues": [_issue_data(issue) for issue in issues],
+                "cache": {
+                    "hits": cache_stats.hits,
+                    "misses": cache_stats.misses,
+                    "refreshed": cache_stats.refreshed,
+                },
             }
         )
     )

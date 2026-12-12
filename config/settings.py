@@ -111,3 +111,8 @@ LANGUAGE_CODE = "pt-br"
 TIME_ZONE = "America/Sao_Paulo"
 USE_I18N = True
 USE_TZ = True
+
+# Cache dos insumos valorizados por composição (curva ABC de insumos).
+# Os dados de uma data-base do pricebook não mudam; o prazo cobre recargas
+# e mudanças de regra no composition-engine. 0 desliga o cache.
+ABC_INPUTS_CACHE_TTL_DAYS = int(os.getenv("ABC_INPUTS_CACHE_TTL_DAYS", "30"))

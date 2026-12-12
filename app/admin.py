@@ -6,6 +6,7 @@ from app.models import (
     BudgetDomain,
     BudgetService,
     BudgetComposition,
+    CompositionInputsCache,
 )
 
 
@@ -91,3 +92,19 @@ class BudgetCompositionAdmin(admin.ModelAdmin):
     search_fields = (
         "composition_id",
     )
+
+
+@admin.register(CompositionInputsCache)
+class CompositionInputsCacheAdmin(admin.ModelAdmin):
+    list_display = (
+        "composition_id",
+        "reference_base_date",
+        "source_file_uf",
+        "methodology",
+        "type_system",
+        "monetary_base_date",
+        "calculated_at",
+    )
+    list_filter = ("source_file_uf", "monetary_base_date", "methodology", "type_system")
+    search_fields = ("composition_id",)
+    readonly_fields = ("payload", "calculated_at")

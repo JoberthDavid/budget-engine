@@ -20,6 +20,7 @@ Instale as dependências com `python3 -m pip install -r requirements.txt`. Confi
 - `MANIFOLD_API_TOKEN`: token de serviço do budget-engine, gerado pelo `scripts/configurar_ambiente_local.py` do manifold-api.
 - `MANIFOLD_JWKS_URL` (e, se diferentes do padrão, `MANIFOLD_JWT_ISSUER` e `MANIFOLD_JWT_AUDIENCE`) para validar o JWT recebido.
 - opcionalmente `DJANGO_SECRET_KEY`, `DJANGO_DEBUG` e `DJANGO_ALLOWED_HOSTS`
+- opcionalmente `ABC_INPUTS_CACHE_TTL_DAYS`: por quantos dias vale o cache dos insumos valorizados por composição, usado na curva ABC de insumos (padrão 30; 0 desliga). Depois de recarregar uma data-base no pricebook, apague o cache com `python3 manage.py limpar_cache_insumos` (aceita `--uf`, `--data-base`, `--composicao` e `--expirados`).
 
 ## Usuários do admin
 

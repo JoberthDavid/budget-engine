@@ -83,7 +83,9 @@ class FakeInputs:
         return VALUED[composition_id]
 
 
-class BudgetABCInputsAPITests(TestCase):
+class ABCInputsFixture(TestCase):
+    """Orçamento com duas composições e o composition-engine falso."""
+
     def setUp(self):
         self.client = APIClient()
         self.authenticate("budgets:budgets:read")
@@ -125,6 +127,8 @@ class BudgetABCInputsAPITests(TestCase):
     def group(self, body, name):
         return next(g for g in body["curve"]["groups"] if g["group"] == name)
 
+
+class BudgetABCInputsAPITests(ABCInputsFixture):
     def test_soma_os_insumos_pela_quantidade_da_composicao_no_orcamento(self):
         response = self.get()
         self.assertEqual(response.status_code, 200, response.content)
