@@ -239,9 +239,10 @@ components:
                 items: {type: string}
     BudgetScheduleResponse:
       type: object
-      required: [budget_id, monetary_base_date, schedule, issues]
+      required: [budget_id, budget_status, monetary_base_date, schedule, issues]
       properties:
         budget_id: {type: integer}
+        budget_status: {type: string, enum: [DRAFT, ACTIVE, FINALIZED]}
         calculation_id: {type: string}
         monetary_base_date: {type: string, format: date}
         schedule:

@@ -135,6 +135,7 @@ def _schedule_response(budget: Budget) -> Response:
         return Response(
             {
                 "budget_id": budget.pk,
+                "budget_status": budget.status,
                 "monetary_base_date": budget.monetary_base_date.isoformat(),
                 "schedule": None,
                 "issues": [],
@@ -187,6 +188,7 @@ def _schedule_response(budget: Budget) -> Response:
 
     data = {
         "budget_id": budget.pk,
+        "budget_status": budget.status,
         "calculation_id": calculation_id,
         "monetary_base_date": budget.monetary_base_date.isoformat(),
         "schedule": {

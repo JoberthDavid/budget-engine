@@ -76,6 +76,7 @@ class BudgetScheduleAPITests(TestCase):
         response = self.client.get(self.url())
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.json()["schedule"])
+        self.assertEqual(response.json()["budget_status"], "DRAFT")
 
     def test_cria_com_distribuicao_uniforme_e_valores_do_preco_com_bdi(self):
         response = self.put({"duration_months": 3, "start_month": "2027-12-15"})
