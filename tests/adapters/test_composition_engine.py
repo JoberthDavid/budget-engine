@@ -1,43 +1,171 @@
 from decimal import Decimal
 from unittest.mock import Mock
 
+import pytest
+import requests
+
 from app.adapters.composition_engine import (
+    GATEWAY_PATH,
     CompositionEngineAdapter,
+)
+from app.ports.composition_calculator import (
+    CompositionEngineAuthenticationError,
+    CompositionEngineConfigurationError,
+    CompositionNotFoundError,
+    CompositionProviderRequestError,
+    CompositionProviderUnavailableError,
 )
 
 
-def test_adapter_calcula_composicao():
-    session = Mock()
+CALCULATION = {
+    "source_file_uf": "DF",
+    "methodology": "SC",
+    "type_system": "ON",
+    "monetary_base_date": "2017-01-01",
+    "composition_id": "1416201",
+    "reference_base_date": "2023-07-01",
+    "overrides": {},
+}
 
+
+def _response(status_code, payload):
     response = Mock()
-    response.status_code = 200
-    response.json.return_value = {
-        "composition_id": "4011209",
-        "methodology":"SC",
-        "reference_base_date": "2025-07-01",
-        "unit_cost": "123.4567",
+    response.status_code = status_code
+    response.json.return_value = payload
+    return response
+
+
+def _adapter(response=None, **kwargs):
+    session = Mock()
+    if response is not None:
+        session.post.return_value = response
+    options = {
+        "base_url": "https://manifold.example/",
+        "token": "service-token",
+        "session": session,
     }
+    options.update(kwargs)
+    return CompositionEngineAdapter(**options), session
 
-    session.post.return_value = response
 
-    adapter = CompositionEngineAdapter(
-        base_url="https://composition-engine.example",
-        api_key="secret",
-        session=session,
+def test_adapter_calcula_composicao_pelo_gateway_do_manifold():
+    adapter, session = _adapter(
+        _response(
+            200,
+            {
+                "composition_id": "1416201",
+                "reference_base_date": "2023-07-01",
+                "unit_cost": "0.17",
+            },
+        )
     )
 
-    result = adapter.calculate(
-        source_file_uf="GO",
-        methodology="SC",
-        type_system="ON",
-        monetary_base_date="2026-07-01",
-        composition_id="4011209",
-        reference_base_date="2025-07-01",
-        overrides={},
-    )
+    result = adapter.calculate(**CALCULATION)
 
-    assert result.composition_id == "4011209"
-    assert result.reference_base_date == "2025-07-01"
-    assert result.unit_cost == Decimal("123.4567")
+    assert result.composition_id == "1416201"
+    assert result.reference_base_date == "2023-07-01"
+    assert result.unit_cost == Decimal("0.17")
 
     session.post.assert_called_once()
+    args, kwargs = session.post.call_args
+    assert args == (f"https://manifold.example{GATEWAY_PATH}",)
+    assert kwargs["headers"]["Authorization"] == "Bearer service-token"
+    assert "X-API-Key" not in kwargs["headers"]
+    # Estrutura e preços com datas-base distintas seguem sem alteração.
+    assert kwargs["json"] == {
+        "composition_code": "1416201",
+        "source_file_uf": "DF",
+        "methodology": "SC",
+        "type_system": "ON",
+        "monetary_base_date": "2017-01-01",
+        "reference_base_date": "2023-07-01",
+    }
+
+
+def test_adapter_le_url_e_token_do_ambiente(monkeypatch):
+    monkeypatch.setenv("MANIFOLD_API_BASE_URL", "http://127.0.0.1:8000/")
+    monkeypatch.setenv("MANIFOLD_API_TOKEN", "env-token")
+
+    adapter = CompositionEngineAdapter()
+
+    assert adapter.base_url == "http://127.0.0.1:8000"
+    assert adapter.token == "env-token"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "missing"),
+    [
+        ({"base_url": ""}, "MANIFOLD_API_BASE_URL"),
+        ({"token": ""}, "MANIFOLD_API_TOKEN"),
+    ],
+)
+def test_adapter_exige_configuracao(kwargs, missing):
+    adapter, session = _adapter(**kwargs)
+
+    with pytest.raises(CompositionEngineConfigurationError, match=missing):
+        adapter.calculate(**CALCULATION)
+
+    session.post.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_adapter_token_recusado(status_code):
+    adapter, _ = _adapter(_response(status_code, {"detail": "x"}))
+
+    with pytest.raises(CompositionEngineAuthenticationError):
+        adapter.calculate(**CALCULATION)
+
+
+def test_adapter_traduz_404_do_composition_engine_repassado_como_502():
+    adapter, _ = _adapter(
+        _response(
+            502,
+            {
+                "detail": (
+                    "A integração retornou HTTP 404: No monetary value "
+                    "matches the calculation criteria. Input: E9662."
+                )
+            },
+        )
+    )
+
+    with pytest.raises(CompositionNotFoundError) as exc:
+        adapter.calculate(**CALCULATION)
+
+    assert str(exc.value) == (
+        "Composição 1416201 sem dados para o cálculo: No monetary value "
+        "matches the calculation criteria. Input: E9662"
+    )
+
+
+def test_adapter_404_direto():
+    adapter, _ = _adapter(_response(404, {}))
+
+    with pytest.raises(CompositionNotFoundError, match="não encontrada: 1416201"):
+        adapter.calculate(**CALCULATION)
+
+
+def test_adapter_traduz_422_repassado_como_502():
+    adapter, _ = _adapter(
+        _response(502, {"detail": "A integração retornou HTTP 422: [...]"})
+    )
+
+    with pytest.raises(CompositionProviderRequestError):
+        adapter.calculate(**CALCULATION)
+
+
+def test_adapter_gateway_indisponivel():
+    adapter, _ = _adapter(
+        _response(502, {"detail": "Não foi possível comunicar com a integração."})
+    )
+
+    with pytest.raises(CompositionProviderUnavailableError, match="HTTP 502"):
+        adapter.calculate(**CALCULATION)
+
+
+def test_adapter_sem_conexao_com_manifold():
+    adapter, session = _adapter()
+    session.post.side_effect = requests.ConnectionError()
+
+    with pytest.raises(CompositionProviderUnavailableError, match="manifold-api"):
+        adapter.calculate(**CALCULATION)

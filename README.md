@@ -16,8 +16,9 @@ O contrato OpenAPI publicado está em [`openapi.yaml`](openapi.yaml) e deve acom
 
 Instale as dependências com `python3 -m pip install -r requirements.txt`. Configure:
 
-- `COMPOSITION_ENGINE_BASE_URL`
-- `COMPOSITION_ENGINE_API_KEY`
+- `MANIFOLD_API_BASE_URL`: origem do manifold-api, por exemplo `http://127.0.0.1:8000`. O cálculo das composições passa pela operação `calcular-composicao` do gateway, porque o composition-engine só aceita o JWT interno do manifold.
+- `MANIFOLD_API_TOKEN`: token de serviço do budget-engine, gerado pelo `scripts/configurar_ambiente_local.py` do manifold-api.
+- `MANIFOLD_JWKS_URL` (e, se diferentes do padrão, `MANIFOLD_JWT_ISSUER` e `MANIFOLD_JWT_AUDIENCE`) para validar o JWT recebido.
 - opcionalmente `DJANGO_SECRET_KEY`, `DJANGO_DEBUG` e `DJANGO_ALLOWED_HOSTS`
 
 ## Usuários do admin

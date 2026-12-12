@@ -58,8 +58,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       DJANGO_SECRET_KEY: ci-only-secret-key
-      COMPOSITION_ENGINE_BASE_URL: ${{ vars.COMPOSITION_ENGINE_BASE_URL }}
-      COMPOSITION_ENGINE_API_KEY: ${{ secrets.COMPOSITION_ENGINE_API_KEY }}
+      MANIFOLD_API_BASE_URL: ${{ vars.MANIFOLD_API_BASE_URL }}
+      MANIFOLD_API_TOKEN: ${{ secrets.MANIFOLD_API_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import re
 from os import getenv
-from urllib.parse import quote
 
 import requests
 from pydantic import BaseModel, ValidationError
@@ -26,27 +26,39 @@ class _CompositionEngineResponse(BaseModel):
     unit_cost: Decimal
 
 
+GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicao/"
+
+# O gateway devolve 502 quando o composition-engine responde com erro, e
+# põe o status de origem no detalhe: "A integração retornou HTTP 404: ...".
+_UPSTREAM_STATUS = re.compile(r"retornou HTTP (\d{3})")
+
+
 class CompositionEngineAdapter(CompositionCalculatorPort):
-    """Adapter HTTP para o composition-engine."""
+    """Calcula composições no composition-engine pelo gateway do manifold.
+
+    O composition-engine só aceita o JWT interno emitido pelo manifold;
+    por isso a chamada passa pela operação calcular-composicao, com o
+    token de serviço do budget-engine (MANIFOLD_API_TOKEN).
+    """
 
     def __init__(
         self,
         *,
         base_url: str | None = None,
-        api_key: str | None = None,
-        timeout: float = 30.0,
+        token: str | None = None,
+        timeout: float = 130.0,
         session: requests.Session | None = None,
     ) -> None:
         self.base_url = (
             base_url
             if base_url is not None
-            else getenv("COMPOSITION_ENGINE_BASE_URL", "")
+            else getenv("MANIFOLD_API_BASE_URL", "")
         ).rstrip("/")
 
-        self.api_key = (
-            api_key
-            if api_key is not None
-            else getenv("COMPOSITION_ENGINE_API_KEY", "")
+        self.token = (
+            token
+            if token is not None
+            else getenv("MANIFOLD_API_TOKEN", "")
         )
 
         self.timeout = timeout
@@ -71,12 +83,8 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
                 "contrato para aplicação de overrides."
             )
 
-        endpoint = (
-            f"{self.base_url}/compositions/"
-            f"{quote(composition_id, safe='')}/calculate"
-        )
-
-        params = {
+        payload = {
+            "composition_code": composition_id,
             "source_file_uf": source_file_uf,
             "methodology": methodology,
             "type_system": type_system,
@@ -85,13 +93,14 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
         }
 
         headers = {
-            "X-API-Key": self.api_key,
+            "Accept": "application/json",
+            "Authorization": f"Bearer {self.token}",
         }
 
         try:
             response = self.session.post(
-                endpoint,
-                params=params,
+                f"{self.base_url}{GATEWAY_PATH}",
+                json=payload,
                 headers=headers,
                 timeout=self.timeout,
             )
@@ -101,38 +110,49 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
             ) from exc
         except requests.RequestException as exc:
             raise CompositionProviderUnavailableError(
-                "Não foi possível comunicar com o composition-engine."
+                "Não foi possível comunicar com o manifold-api."
             ) from exc
 
-        if response.status_code == 401:
+        status = response.status_code
+
+        if status in {401, 403}:
             raise CompositionEngineAuthenticationError(
-                "O composition-engine rejeitou a chave de API."
+                "O manifold-api recusou o token de serviço do "
+                f"budget-engine (HTTP {status})."
             )
 
-        if response.status_code == 404:
+        if status >= 400:
+            status = self._upstream_status(response) or status
+
+        if status == 404:
+            # 404 cobre composição inexistente na data-base de referência
+            # e insumo sem preço na data-base monetária; o detalhe diz qual.
+            detail = self._upstream_detail(response)
             raise CompositionNotFoundError(
-                f"Composição não encontrada: {composition_id}"
+                f"Composição {composition_id} sem dados para o cálculo: {detail}"
+                if detail
+                else f"Composição não encontrada: {composition_id}"
             )
 
-        if response.status_code in {400, 422}:
+        if status in {400, 422}:
             raise CompositionProviderRequestError(
                 "O composition-engine rejeitou os parâmetros da solicitação."
             )
 
-        if response.status_code >= 500:
+        if status >= 400:
             raise CompositionProviderUnavailableError(
-                f"composition-engine retornou HTTP {response.status_code}."
+                f"composition-engine indisponível (HTTP {status})."
             )
 
         try:
-            payload = response.json()
+            body = response.json()
         except ValueError as exc:
             raise CompositionEngineContractError(
                 "O composition-engine retornou JSON inválido."
             ) from exc
 
         try:
-            result = _CompositionEngineResponse.model_validate(payload)
+            result = _CompositionEngineResponse.model_validate(body)
         except ValidationError as exc:
             raise CompositionEngineContractError(
                 "Resposta incompatível com o contrato do composition-engine."
@@ -144,13 +164,37 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
             unit_cost=result.unit_cost,
         )
 
+    @staticmethod
+    def _detail(response) -> str:
+        try:
+            body = response.json()
+        except ValueError:
+            return ""
+        detail = body.get("detail") if isinstance(body, dict) else None
+        return detail if isinstance(detail, str) else ""
+
+    @classmethod
+    def _upstream_status(cls, response) -> int | None:
+        if response.status_code != 502:
+            return None
+        match = _UPSTREAM_STATUS.search(cls._detail(response))
+        return int(match.group(1)) if match else None
+
+    @classmethod
+    def _upstream_detail(cls, response) -> str:
+        """Detalhe do composition-engine, sem o prefixo do gateway."""
+        detail = cls._detail(response)
+        if _UPSTREAM_STATUS.search(detail) and ": " in detail:
+            detail = detail.split(": ", 1)[1]
+        return detail.rstrip(".")
+
     def _validate_configuration(self) -> None:
         if not self.base_url:
             raise CompositionEngineConfigurationError(
-                "COMPOSITION_ENGINE_BASE_URL não configurada."
+                "MANIFOLD_API_BASE_URL não configurada."
             )
 
-        if not self.api_key:
+        if not self.token:
             raise CompositionEngineConfigurationError(
-                "COMPOSITION_ENGINE_API_KEY não configurada."
+                "MANIFOLD_API_TOKEN não configurada."
             )
