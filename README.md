@@ -28,7 +28,9 @@ O admin usa o mesmo usuário do manifold-api: login por e-mail (app `accounts`, 
 
 ## Execução
 
-Inicie localmente com `python3 manage.py runserver 0.0.0.0:8000`. Para produção, sirva `config.wsgi:application` com um servidor WSGI ou `config.asgi:application` com um servidor ASGI.
+Inicie localmente com `python3 manage.py runserver 127.0.0.1:8002` (a porta que o manifold-api espera).
+
+Em produção (Railway), o `railway.json` roda o `collectstatic` no build, aplica as migrations no pré-deploy e sobe o gunicorn; o deploy só entra no ar depois que `GET /health` responde. O wsgi/asgi usa `config.settings_production` (HTTPS atrás do proxy, cookies seguros, HSTS), que exige `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `DATABASE_URL` (Postgres), `MANIFOLD_API_BASE_URL`, `MANIFOLD_API_TOKEN` e `MANIFOLD_JWKS_URL`. Defina também `DJANGO_SETTINGS_MODULE=config.settings_production` no serviço, para que os comandos do `manage.py` usem os mesmos settings. Variáveis: `.env.example`. Passo a passo da estrutura toda: `docs/deploy.md` do manifold-api.
 
 ## Testes e lint
 

@@ -10,9 +10,6 @@ __pycache__/
 # Pytest
 .pytest_cache/
 
-# Environment variables / secrets
-.env
-.env.*
 debug/
 
 # IDEs / editors
@@ -24,3 +21,4 @@ debug/
 Thumbs.db
 
 db.sqlite3
+staticfiles/

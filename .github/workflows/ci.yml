@@ -47,6 +47,19 @@ jobs:
             requirements-dev.txt
       - run: pip install -r requirements-dev.txt
       - run: python manage.py check
+      # Settings de produção com valores falsos: falha se faltar algo de
+      # segurança (HTTPS, cookies, HSTS) ou se o settings não carregar.
+      - name: Conferir os settings de produção
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings_production
+          DJANGO_ALLOWED_HOSTS: budget.example.com
+          DATABASE_URL: sqlite:///ci.sqlite3
+          MANIFOLD_API_BASE_URL: https://manifold.example.com
+          MANIFOLD_API_TOKEN: ci
+          MANIFOLD_JWKS_URL: https://manifold.example.com/.well-known/jwks.json
+        run: |
+          export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(50))')"
+          python manage.py check --deploy --fail-level WARNING
       - run: python manage.py makemigrations --check --dry-run
       - run: pytest
 
