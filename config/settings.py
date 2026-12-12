@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     "quotations.apps.QuotationsConfig",
     "bdi.apps.BdiConfig",
     "ner.apps.NerConfig",
+    "transports.apps.TransportsConfig",
 ]
 
 MIDDLEWARE = [

@@ -30,6 +30,11 @@ from quotations.api.views import (
     quotation_detail,
     quotations,
 )
+from transports.api.views import (
+    budget_transport_routes,
+    budget_transport_services,
+    budget_transports,
+)
 
 
 urlpatterns = [
@@ -75,6 +80,17 @@ urlpatterns = [
         name="budget-abc-inputs",
     ),
     path("budgets/<int:budget_id>/schedule", budget_schedule, name="budget-schedule"),
+    path("budgets/<int:budget_id>/transports", budget_transports, name="budget-transports"),
+    path(
+        "budgets/<int:budget_id>/transports/routes",
+        budget_transport_routes,
+        name="budget-transport-routes",
+    ),
+    path(
+        "budgets/<int:budget_id>/transports/services",
+        budget_transport_services,
+        name="budget-transport-services",
+    ),
     path("occurrences/", include("occurrences.api.urls")),
     path("quotations", quotations, name="quotations"),
     path("quotations/<int:quotation_id>", quotation_detail, name="quotation-detail"),

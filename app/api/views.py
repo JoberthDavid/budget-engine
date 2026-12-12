@@ -15,7 +15,13 @@ from app.application.calculate_budget import CalculateBudget
 
 @lru_cache(maxsize=1)
 def get_calculate_budget() -> CalculateBudget:
-    return CalculateBudget(CompositionEngineAdapter(), DjangoBDIProvider())
+    from transports.application import EmbeddedTransportCosts
+
+    return CalculateBudget(
+        CompositionEngineAdapter(),
+        DjangoBDIProvider(),
+        transport_costs=EmbeddedTransportCosts.default(),
+    )
 
 
 def _or(value, default):
@@ -77,6 +83,7 @@ def calculate_budget(request):
                             "bdi_percent": composition.bdi_percent,
                             "unit_price": _or(composition.unit_price, composition.unit_cost),
                             "total_price": _or(composition.total_price, composition.total_cost),
+                            "transport_unit_cost": composition.transport_unit_cost,
                         }
                         for composition in service.compositions
                     ],

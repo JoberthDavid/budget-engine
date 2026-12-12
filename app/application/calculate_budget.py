@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
+from typing import Callable
 from uuid import uuid4
 
 from app.domain.models import (
@@ -23,11 +25,18 @@ class CalculateBudget:
         self,
         composition_calculator: CompositionCalculatorPort,
         bdi_provider: BDIProviderPort | None = None,
+        transport_costs: Callable[
+            [BudgetCalculationRequest],
+            tuple[dict[tuple[str, str, str], Decimal], list[ValidationIssue]],
+        ] | None = None,
     ) -> None:
         self._composition_calculator = composition_calculator
         # Sem provedor (testes antigos, chamadas sem orçamento gravado),
         # nenhuma composição recebe BDI.
         self._bdi_provider = bdi_provider
+        # UC-10: custo do transporte por unidade de cada composição
+        # (serviço, composição, data-base); sem ele, nada de transporte.
+        self._transport_costs = transport_costs
 
     def execute(
         self, request: BudgetCalculationRequest
@@ -37,6 +46,7 @@ class CalculateBudget:
         service_results: list[ServiceItemResult] = []
 
         issues.extend(_reference_date_conflicts(request))
+        request = self._with_transports(request, issues)
         bdis = self._load_bdis(request, issues)
 
         for service in request.services:
@@ -67,7 +77,8 @@ class CalculateBudget:
                     )
                     continue
 
-                total_cost = (calculated.unit_cost * item.factor * service.quantity).quantize(CENTS)
+                unit_cost = calculated.unit_cost + item.transport_unit_cost
+                total_cost = (unit_cost * item.factor * service.quantity).quantize(CENTS)
                 bdi = bdis.get(item.budget_bdi_id) if item.budget_bdi_id else None
                 multiplier = bdi.pv_over_cd if bdi else Decimal("1")
 
@@ -90,12 +101,13 @@ class CalculateBudget:
                         composition_id=item.composition_id,
                         reference_base_date=item.reference_base_date,
                         factor=item.factor,
-                        unit_cost=calculated.unit_cost,
+                        unit_cost=unit_cost,
                         total_cost=total_cost,
                         budget_bdi_id=item.budget_bdi_id,
                         bdi_percent=bdi.bdi_over_cd if bdi else None,
-                        unit_price=(calculated.unit_cost * multiplier).quantize(CENTS),
+                        unit_price=(unit_cost * multiplier).quantize(CENTS),
                         total_price=(total_cost * multiplier).quantize(CENTS),
+                        transport_unit_cost=item.transport_unit_cost,
                     )
                 )
 
@@ -156,6 +168,39 @@ class CalculateBudget:
             total_bdi=total_price - total,
         )
         return calculation_id, budget, issues
+
+    def _with_transports(
+        self,
+        request: BudgetCalculationRequest,
+        issues: list[ValidationIssue],
+    ) -> BudgetCalculationRequest:
+        if self._transport_costs is None:
+            return request
+
+        costs, transport_issues = self._transport_costs(request)
+        issues.extend(transport_issues)
+        if not costs:
+            return request
+
+        return replace(
+            request,
+            services=tuple(
+                replace(
+                    service,
+                    compositions=tuple(
+                        replace(
+                            item,
+                            transport_unit_cost=costs.get(
+                                (str(service.id), item.composition_id, item.reference_base_date),
+                                item.transport_unit_cost,
+                            ),
+                        )
+                        for item in service.compositions
+                    ),
+                )
+                for service in request.services
+            ),
+        )
 
     def _load_bdis(
         self,

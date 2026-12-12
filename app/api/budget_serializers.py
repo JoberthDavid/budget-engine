@@ -163,9 +163,10 @@ class BudgetServiceSerializer(serializers.ModelSerializer):
             "description",
             "unit",
             "quantity",
+            "generated_transport_code",
             "compositions",
         )
-        read_only_fields = ("id", "label", "compositions")
+        read_only_fields = ("id", "label", "generated_transport_code", "compositions")
 
 
 # Campos que definem a base de preços: mudá-los muda todos os valores.

@@ -255,6 +255,104 @@ paths:
           description: Apagado.
         '409':
           description: Orçamento finalizado.
+  /budgets/{budget_id}/transports:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Relatório auxiliar de transportes (UC-10)
+      operationId: getBudgetTransports
+      description: >
+        Por serviço e item transportado: massa (t), rota, momento (t·km) e DMT;
+        por material, a DMT ponderada pela massa; por transporte, o momento
+        total (quantidade dos serviços de transporte no modo SERVICES).
+        refresh=true recalcula os fatores. Escopo budgets:budgets:read.
+      parameters:
+        - {name: refresh, in: query, required: false, schema: {type: boolean}}
+      responses:
+        '200':
+          description: Relatório.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetTransportReport'
+    patch:
+      summary: Muda o modo de transporte do orçamento
+      operationId: patchBudgetTransports
+      description: EMBEDDED apaga os serviços de transporte gerados. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: {type: string, enum: [EMBEDDED, SERVICES]}
+      responses:
+        '200':
+          description: Relatório, no formato do GET.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetTransportReport'
+        '409':
+          description: Orçamento finalizado.
+  /budgets/{budget_id}/transports/routes:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    put:
+      summary: Grava rotas por serviço e item transportado
+      operationId: putBudgetTransportRoutes
+      description: Rota sem origem, destino e distâncias é apagada. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [routes]
+              properties:
+                routes:
+                  type: array
+                  items:
+                    type: object
+                    required: [service_id, item_code]
+                    properties:
+                      service_id: {type: integer}
+                      item_code: {type: string}
+                      origin: {type: string}
+                      destination: {type: string}
+                      km_ln: {type: string, format: decimal}
+                      km_rp: {type: string, format: decimal}
+                      km_pv: {type: string, format: decimal}
+                      km_fo: {type: string, format: decimal}
+      responses:
+        '200':
+          description: Relatório atualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetTransportReport'
+        '400':
+          description: Serviço de outro orçamento ou de transporte gerado.
+        '409':
+          description: Orçamento finalizado.
+  /budgets/{budget_id}/transports/services:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    post:
+      summary: Gera ou atualiza os serviços de transporte (modo SERVICES)
+      operationId: generateBudgetTransportServices
+      description: Quantidade = momento total (t·km) de cada composição de transporte. Escopo budgets:budgets:update.
+      responses:
+        '200':
+          description: Relatório atualizado, com generated_services.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetTransportReport'
+        '409':
+          description: Orçamento finalizado, modo EMBEDDED ou relatório com issue CRITICAL.
   /quotations:
     get:
       summary: Cotações de materiais
@@ -425,6 +523,45 @@ paths:
           description: Orçamento finalizado.
 components:
   schemas:
+    BudgetTransportReport:
+      type: object
+      properties:
+        budget_id: {type: integer}
+        budget_status: {type: string}
+        mode: {type: string, enum: [EMBEDDED, SERVICES]}
+        mass_unit: {type: string, example: t}
+        distance_unit: {type: string, example: km}
+        complete: {type: boolean}
+        services:
+          type: array
+          items:
+            type: object
+            properties:
+              service_id: {type: integer}
+              label: {type: integer}
+              code: {type: string}
+              description: {type: string}
+              unit: {type: string}
+              quantity: {type: string}
+              items:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    item_code: {type: string}
+                    item_description: {type: string}
+                    item_unit: {type: string}
+                    item_group: {type: string, nullable: true}
+                    mass_per_unit: {type: string}
+                    mass: {type: string}
+                    momentum: {type: string}
+                    dmt: {type: string, nullable: true}
+                    route: {type: object, nullable: true}
+                    transports: {type: array, items: {type: object}}
+        materials: {type: array, items: {type: object}}
+        transports: {type: array, items: {type: object}}
+        generated_services: {type: array, items: {type: object}}
+        issues: {type: array, items: {type: object}}
     IndexRef:
       type: [object, 'null']
       properties:

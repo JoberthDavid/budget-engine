@@ -74,6 +74,8 @@ class CompositionResultResponseSerializer(serializers.Serializer):
     bdi_percent = serializers.DecimalField(max_digits=None, decimal_places=None, allow_null=True)
     unit_price = serializers.DecimalField(max_digits=None, decimal_places=None)
     total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
+    # UC-10: transporte por unidade já incluído em unit_cost (modo EMBEDDED).
+    transport_unit_cost = serializers.DecimalField(max_digits=None, decimal_places=None, required=False)
 
 
 class ServiceItemResultResponseSerializer(serializers.Serializer):

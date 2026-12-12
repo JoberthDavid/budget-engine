@@ -170,6 +170,15 @@ class BudgetService(models.Model):
         decimal_places=6,
     )
 
+    # Serviço de transporte gerado pelo relatório auxiliar de transportes
+    # (UC-10, transportes como serviços): guarda o código da composição de
+    # transporte. Vazio nos serviços incluídos pelo usuário.
+    generated_transport_code = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+    )
+
     created_at = models.DateTimeField(
         auto_now_add=True,
     )

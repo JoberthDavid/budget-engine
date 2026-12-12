@@ -185,17 +185,25 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
     def _post(self, path: str, *, composition_id: str, payload: dict):
         """POST pelo gateway; traduz os erros e devolve o JSON."""
 
+        return self._send("post", path, composition_id=composition_id, json=payload)
+
+    def _get(self, path: str, *, composition_id: str, params: dict):
+        """GET pelo gateway (parâmetros na query); como o _post."""
+
+        return self._send("get", path, composition_id=composition_id, params=params)
+
+    def _send(self, method: str, path: str, *, composition_id: str, **kwargs):
         headers = {
             "Accept": "application/json",
             "Authorization": f"Bearer {self.token}",
         }
 
         try:
-            response = self.session.post(
+            response = getattr(self.session, method)(
                 f"{self.base_url}{path}",
-                json=payload,
                 headers=headers,
                 timeout=self.timeout,
+                **kwargs,
             )
         except requests.Timeout as exc:
             raise CompositionProviderUnavailableError(

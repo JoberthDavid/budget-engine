@@ -12,6 +12,9 @@ class CompositionItemInput:
     factor: Decimal
     # Vínculo de BDI do orçamento (BudgetBDI); None = sem BDI.
     budget_bdi_id: str | None = None
+    # Transporte por unidade da composição (UC-10, transporte nas
+    # composições): soma-se ao custo unitário do composition-engine.
+    transport_unit_cost: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,8 @@ class CompositionResult:
     bdi_percent: Decimal | None = None
     unit_price: Decimal | None = None
     total_price: Decimal | None = None
+    # Parcela de transporte já incluída em unit_cost.
+    transport_unit_cost: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
