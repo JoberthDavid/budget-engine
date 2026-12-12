@@ -1,0 +1,302 @@
+"""Curva ABC dos insumos de um orçamento (UC-07).
+
+Cada composição do orçamento é explodida e valorizada no composition-engine
+(insumos por unidade da composição). A quantidade da composição no
+orçamento é a quantidade do serviço × fator; os insumos de todas as
+composições são somados por código e a curva é feita por grupo:
+
+    MA  materiais
+    MO  mão de obra
+    EQ  equipamentos
+
+A curva usa o custo direto, sem BDI. O FIC das composições incide sobre o
+custo de execução e não pertence a nenhum insumo: vem à parte, para
+conciliar a soma dos insumos com o custo direto do orçamento.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from decimal import Decimal
+
+from app.application.abc_curve import (
+    DEFAULT_A_LIMIT,
+    DEFAULT_B_LIMIT,
+    HUNDRED,
+    PERCENT,
+    QUANTITY,
+    CENTS,
+    classify,
+)
+from app.domain.models import BudgetCalculationRequest, ValidationIssue
+from app.ports.composition_calculator import (
+    CompositionInputsPort,
+    ValuedComposition,
+)
+
+GROUPS = ("MA", "MO", "EQ")
+
+# Chamadas simultâneas ao composition-engine, uma por composição distinta.
+MAX_WORKERS = 4
+
+
+@dataclass(frozen=True)
+class AbcInputItem:
+    order: int
+    group: str
+    code: str
+    description: str
+    unit: str
+    # Soma no orçamento; para equipamentos, horas produtivas + improdutivas.
+    quantity: Decimal
+    unit_price: Decimal | None
+    productive_quantity: Decimal | None
+    unproductive_quantity: Decimal | None
+    productive_price: Decimal | None
+    unproductive_price: Decimal | None
+    total_cost: Decimal
+    participation: Decimal
+    accumulated_participation: Decimal
+    classification: str
+    composition_codes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AbcInputClass:
+    classification: str
+    count: int
+    total_cost: Decimal
+    participation: Decimal
+
+
+@dataclass(frozen=True)
+class AbcInputGroupCurve:
+    group: str
+    total_cost: Decimal
+    items: tuple[AbcInputItem, ...]
+    classes: tuple[AbcInputClass, ...]
+
+
+@dataclass(frozen=True)
+class AbcInputsResult:
+    a_limit: Decimal
+    b_limit: Decimal
+    # Custo direto das composições (custo unitário × quantidade).
+    compositions_cost: Decimal
+    # Soma dos insumos dos três grupos.
+    inputs_cost: Decimal
+    fic_cost: Decimal
+    # compositions_cost - inputs_cost - fic_cost: arredondamentos.
+    rounding: Decimal
+    groups: tuple[AbcInputGroupCurve, ...]
+
+
+def value_compositions(
+    request: BudgetCalculationRequest,
+    port: CompositionInputsPort,
+) -> tuple[dict[tuple[str, str], ValuedComposition], list[ValidationIssue]]:
+    """Valoriza cada composição distinta (código e data-base) uma vez."""
+
+    keys = sorted(
+        {
+            (item.composition_id, item.reference_base_date)
+            for service in request.services
+            for item in service.compositions
+        }
+    )
+
+    def value(key: tuple[str, str]):
+        composition_id, reference_base_date = key
+        try:
+            return key, port.value_inputs(
+                source_file_uf=request.source_file_uf,
+                methodology=request.methodology,
+                type_system=request.type_system,
+                monetary_base_date=request.monetary_base_date,
+                composition_id=composition_id,
+                reference_base_date=reference_base_date,
+            ), None
+        except NotImplementedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - vira issue, como no cálculo
+            return key, None, exc
+
+    valued: dict[tuple[str, str], ValuedComposition] = {}
+    issues: list[ValidationIssue] = []
+
+    if not keys:
+        return valued, issues
+
+    with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(keys))) as pool:
+        for key, result, error in pool.map(value, keys):
+            if error is not None:
+                issues.append(
+                    ValidationIssue(
+                        code="COMPOSITION_CALCULATION_ERROR",
+                        severity="CRITICAL",
+                        entity="CompositionItem",
+                        entity_id=key[0],
+                        message=str(error),
+                    )
+                )
+            else:
+                valued[key] = result
+
+    return valued, issues
+
+
+def _empty_entry(item) -> dict:
+    return {
+        "group": item.group,
+        "code": item.code,
+        "description": item.description,
+        "unit": item.unit,
+        "quantity": Decimal("0"),
+        "productive_quantity": Decimal("0") if item.group == "EQ" else None,
+        "unproductive_quantity": Decimal("0") if item.group == "EQ" else None,
+        "unit_price": item.unit_price,
+        "productive_price": item.productive_price,
+        "unproductive_price": item.unproductive_price,
+        "total_cost": Decimal("0"),
+        "composition_codes": [],
+    }
+
+
+def build_input_curves(
+    request: BudgetCalculationRequest,
+    valued: dict[tuple[str, str], ValuedComposition],
+    *,
+    a_limit: Decimal = DEFAULT_A_LIMIT,
+    b_limit: Decimal = DEFAULT_B_LIMIT,
+) -> AbcInputsResult:
+    if not (Decimal("0") < a_limit < b_limit <= HUNDRED):
+        raise ValueError("Os limites precisam respeitar 0 < A < B ≤ 100.")
+
+    entries: dict[tuple[str, str], dict] = {}
+    compositions_cost = Decimal("0")
+    fic_cost = Decimal("0")
+
+    for service in request.services:
+        for item in service.compositions:
+            composition = valued[(item.composition_id, item.reference_base_date)]
+            # Quantidade da composição no orçamento, na unidade dela.
+            amount = service.quantity * item.factor
+
+            compositions_cost += (composition.unit_cost * amount).quantize(CENTS)
+            fic_cost += composition.fic_cost * amount
+
+            for valued_input in composition.inputs:
+                entry = entries.setdefault(
+                    (valued_input.group, valued_input.code),
+                    _empty_entry(valued_input),
+                )
+                entry["quantity"] += valued_input.quantity * amount
+                entry["total_cost"] += valued_input.total_cost * amount
+                if valued_input.group == "EQ":
+                    entry["productive_quantity"] += (valued_input.productive_quantity or 0) * amount
+                    entry["unproductive_quantity"] += (valued_input.unproductive_quantity or 0) * amount
+                if item.composition_id not in entry["composition_codes"]:
+                    entry["composition_codes"].append(item.composition_id)
+
+    groups = tuple(
+        _group_curve(
+            group,
+            [entry for (entry_group, _), entry in entries.items() if entry_group == group],
+            a_limit,
+            b_limit,
+        )
+        for group in GROUPS
+    )
+
+    inputs_cost = sum((curve.total_cost for curve in groups), Decimal("0.00"))
+    fic_cost = fic_cost.quantize(CENTS)
+
+    return AbcInputsResult(
+        a_limit=a_limit,
+        b_limit=b_limit,
+        compositions_cost=compositions_cost,
+        inputs_cost=inputs_cost,
+        fic_cost=fic_cost,
+        rounding=compositions_cost - inputs_cost - fic_cost,
+        groups=groups,
+    )
+
+
+def _optional(value: Decimal | None, step: Decimal) -> Decimal | None:
+    return value.quantize(step) if value is not None else None
+
+
+def _group_curve(
+    group: str,
+    entries: list[dict],
+    a_limit: Decimal,
+    b_limit: Decimal,
+) -> AbcInputGroupCurve:
+    for entry in entries:
+        entry["total_cost"] = entry["total_cost"].quantize(CENTS)
+
+    ordered = sorted(entries, key=lambda entry: (-entry["total_cost"], entry["code"]))
+    total = sum((entry["total_cost"] for entry in ordered), Decimal("0.00"))
+
+    items: list[AbcInputItem] = []
+    accumulated = Decimal("0.00")
+
+    for order, entry in enumerate(ordered, start=1):
+        before = accumulated / total * HUNDRED if total > 0 else Decimal("0")
+        accumulated += entry["total_cost"]
+
+        items.append(
+            AbcInputItem(
+                order=order,
+                group=group,
+                code=entry["code"],
+                description=entry["description"],
+                unit=entry["unit"],
+                quantity=entry["quantity"].quantize(QUANTITY),
+                unit_price=entry["unit_price"],
+                productive_quantity=_optional(entry["productive_quantity"], QUANTITY),
+                unproductive_quantity=_optional(entry["unproductive_quantity"], QUANTITY),
+                productive_price=entry["productive_price"],
+                unproductive_price=entry["unproductive_price"],
+                total_cost=entry["total_cost"],
+                participation=(
+                    (entry["total_cost"] / total * HUNDRED).quantize(PERCENT)
+                    if total > 0
+                    else Decimal("0.0000")
+                ),
+                accumulated_participation=(
+                    (accumulated / total * HUNDRED).quantize(PERCENT)
+                    if total > 0
+                    else Decimal("0.0000")
+                ),
+                # A classe usa o acumulado sem arredondar (mesma regra da
+                # curva das composições).
+                classification=classify(before, a_limit, b_limit),
+                composition_codes=tuple(entry["composition_codes"]),
+            )
+        )
+
+    classes = []
+    for classification in ("A", "B", "C"):
+        members = [item for item in items if item.classification == classification]
+        class_cost = sum((item.total_cost for item in members), Decimal("0.00"))
+        classes.append(
+            AbcInputClass(
+                classification=classification,
+                count=len(members),
+                total_cost=class_cost,
+                participation=(
+                    (class_cost / total * HUNDRED).quantize(PERCENT)
+                    if total > 0
+                    else Decimal("0.0000")
+                ),
+            )
+        )
+
+    return AbcInputGroupCurve(
+        group=group,
+        total_cost=total,
+        items=tuple(items),
+        classes=tuple(classes),
+    )

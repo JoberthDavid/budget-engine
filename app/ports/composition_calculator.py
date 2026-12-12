@@ -70,3 +70,52 @@ class CompositionOverridesUnsupportedError(
     CompositionProviderError
 ):
     pass
+
+@dataclass(frozen=True)
+class ValuedInput:
+    """Insumo valorizado, por unidade da composição (composition-engine)."""
+
+    group: str
+    code: str
+    description: str
+    unit: str
+    quantity: Decimal
+    unit_price: Decimal | None
+    productive_quantity: Decimal | None
+    unproductive_quantity: Decimal | None
+    productive_price: Decimal | None
+    unproductive_price: Decimal | None
+    total_cost: Decimal
+
+
+@dataclass(frozen=True)
+class ValuedComposition:
+    """Insumos valorizados de uma composição, por unidade dela.
+
+    unit_cost = inputs_cost + unallocated_cost; o não alocado é o FIC das
+    composições da árvore (fic_cost) mais os arredondamentos do cálculo.
+    """
+
+    composition_id: str
+    reference_base_date: str
+    unit_cost: Decimal
+    inputs_cost: Decimal
+    fic_cost: Decimal
+    unallocated_cost: Decimal
+    inputs: tuple[ValuedInput, ...]
+
+
+class CompositionInputsPort:
+    """Porta para os insumos valorizados de uma composição."""
+
+    def value_inputs(
+        self,
+        *,
+        source_file_uf: str,
+        methodology: str,
+        type_system: str,
+        monetary_base_date: str,
+        composition_id: str,
+        reference_base_date: str,
+    ) -> ValuedComposition:
+        raise NotImplementedError

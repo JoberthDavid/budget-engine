@@ -1,6 +1,7 @@
-"""UC-03: curva ABC das composições.
+"""UC-03 e UC-07: curvas ABC das composições e dos insumos.
 
 GET budgets/<id>/abc/compositions?a_limit=80&b_limit=95
+GET budgets/<id>/abc/inputs?group=MA|MO|EQ&a_limit=80&b_limit=95
 
 Calcula o orçamento gravado (mesmo cálculo do POST /budgets/calculate,
 com o BDI de cada composição), agrupa pela composição e ordena pelo custo
@@ -21,7 +22,14 @@ from rest_framework.decorators import (
 from rest_framework.response import Response
 
 from app.api.budget_permissions import _MethodScope
+from app.adapters.composition_engine import CompositionEngineAdapter
 from app.api.views import get_calculate_budget
+from app.application.abc_inputs import (
+    GROUPS,
+    AbcInputsResult,
+    build_input_curves,
+    value_compositions,
+)
 from app.application.abc_curve import (
     DEFAULT_A_LIMIT,
     DEFAULT_B_LIMIT,
@@ -39,6 +47,11 @@ from security.authentication import ManifoldJWTAuthentication
 
 class HasBudgetABCScope(_MethodScope):
     method_scopes = {"GET": "budgets:budgets:read"}
+
+
+def get_composition_inputs():
+    """Porta dos insumos valorizados (trocada nos testes)."""
+    return CompositionEngineAdapter()
 
 
 def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
@@ -131,11 +144,8 @@ def _decimals_as_strings(value):
     return value
 
 
-@api_view(["GET"])
-@authentication_classes([ManifoldJWTAuthentication])
-@permission_classes([HasBudgetABCScope])
-def budget_abc_compositions(request, budget_id):
-    budget = get_object_or_404(
+def _load_budget(budget_id) -> Budget:
+    return get_object_or_404(
         Budget.objects.prefetch_related(
             Prefetch(
                 "services",
@@ -150,11 +160,33 @@ def budget_abc_compositions(request, budget_id):
         pk=budget_id,
     )
 
+
+def _limits(request) -> tuple[Decimal, Decimal]:
+    a_limit = _limit(request, "a_limit", DEFAULT_A_LIMIT)
+    b_limit = _limit(request, "b_limit", DEFAULT_B_LIMIT)
+    if not (Decimal("0") < a_limit < b_limit <= Decimal("100")):
+        raise ValueError("Os limites precisam respeitar 0 < A < B ≤ 100.")
+    return a_limit, b_limit
+
+
+def _issue_data(issue) -> dict:
+    return {
+        "code": issue.code,
+        "severity": issue.severity,
+        "entity": issue.entity,
+        "entity_id": issue.entity_id,
+        "message": issue.message,
+    }
+
+
+@api_view(["GET"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetABCScope])
+def budget_abc_compositions(request, budget_id):
+    budget = _load_budget(budget_id)
+
     try:
-        a_limit = _limit(request, "a_limit", DEFAULT_A_LIMIT)
-        b_limit = _limit(request, "b_limit", DEFAULT_B_LIMIT)
-        if not (Decimal("0") < a_limit < b_limit <= Decimal("100")):
-            raise ValueError("Os limites precisam respeitar 0 < A < B ≤ 100.")
+        a_limit, b_limit = _limits(request)
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -175,16 +207,102 @@ def budget_abc_compositions(request, budget_id):
                 "calculation_id": calculation_id,
                 "monetary_base_date": budget.monetary_base_date.isoformat(),
                 "curve": _curve_data(curve) if curve else None,
-                "issues": [
+                "issues": [_issue_data(issue) for issue in issues],
+            }
+        )
+    )
+
+
+def _inputs_data(result: AbcInputsResult, groups: tuple[str, ...]) -> dict:
+    return {
+        "a_limit": result.a_limit,
+        "b_limit": result.b_limit,
+        "compositions_cost": result.compositions_cost,
+        "inputs_cost": result.inputs_cost,
+        "fic_cost": result.fic_cost,
+        "rounding": result.rounding,
+        "group_totals": {curve.group: curve.total_cost for curve in result.groups},
+        "groups": [
+            {
+                "group": curve.group,
+                "total_cost": curve.total_cost,
+                "input_count": len(curve.items),
+                "classes": [
                     {
-                        "code": issue.code,
-                        "severity": issue.severity,
-                        "entity": issue.entity,
-                        "entity_id": issue.entity_id,
-                        "message": issue.message,
+                        "classification": summary.classification,
+                        "count": summary.count,
+                        "total_cost": summary.total_cost,
+                        "participation": summary.participation,
                     }
-                    for issue in issues
+                    for summary in curve.classes
                 ],
+                "items": [
+                    {
+                        "order": item.order,
+                        "code": item.code,
+                        "description": item.description,
+                        "unit": item.unit,
+                        "quantity": item.quantity,
+                        "unit_price": item.unit_price,
+                        "productive_quantity": item.productive_quantity,
+                        "unproductive_quantity": item.unproductive_quantity,
+                        "productive_price": item.productive_price,
+                        "unproductive_price": item.unproductive_price,
+                        "total_cost": item.total_cost,
+                        "participation": item.participation,
+                        "accumulated_participation": item.accumulated_participation,
+                        "classification": item.classification,
+                        "composition_codes": list(item.composition_codes),
+                    }
+                    for item in curve.items
+                ],
+            }
+            for curve in result.groups
+            if curve.group in groups
+        ],
+    }
+
+
+@api_view(["GET"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetABCScope])
+def budget_abc_inputs(request, budget_id):
+    """Curva ABC dos insumos, por grupo.
+
+    Sem "group", devolve os três grupos de uma vez: a explosão de todas as
+    composições serve às três abas com uma só chamada. Com issue CRITICAL
+    (composição que não se calcula) não há curva: "curve" vem null.
+    """
+    budget = _load_budget(budget_id)
+
+    group = (request.query_params.get("group") or "").upper()
+    if group and group not in GROUPS:
+        return Response(
+            {"detail": "group precisa ser MA, MO ou EQ."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        a_limit, b_limit = _limits(request)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    calculation_request = budget_calculation_request(budget)
+    valued, issues = value_compositions(calculation_request, get_composition_inputs())
+
+    result = (
+        build_input_curves(calculation_request, valued, a_limit=a_limit, b_limit=b_limit)
+        if not issues
+        else None
+    )
+
+    return Response(
+        _decimals_as_strings(
+            {
+                "budget_id": budget.pk,
+                "monetary_base_date": budget.monetary_base_date.isoformat(),
+                "curve": _inputs_data(result, (group,) if group else GROUPS) if result else None,
+                "issues": [_issue_data(issue) for issue in issues],
             }
         )
     )

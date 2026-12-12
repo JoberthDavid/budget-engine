@@ -162,6 +162,37 @@ paths:
                 $ref: '#/components/schemas/HttpError'
         '404':
           description: Orçamento não encontrado.
+  /budgets/{budget_id}/abc/inputs:
+    get:
+      summary: Curva ABC dos insumos do orçamento
+      operationId: budgetAbcInputs
+      description: >
+        Explode e valoriza cada composição no composition-engine (insumos por
+        unidade da composição), multiplica pela quantidade dela no orçamento
+        (quantidade do serviço × fator) e soma por insumo. Uma curva por grupo
+        (MA, MO, EQ), sobre o custo direto. O FIC das composições vem à parte,
+        para conciliar com o custo direto. Sem group, devolve os três grupos.
+        Com issue CRITICAL, curve é null. Escopo budgets:budgets:read.
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+        - {name: group, in: query, required: false, schema: {type: string, enum: [MA, MO, EQ]}}
+        - {name: a_limit, in: query, required: false, schema: {type: string, default: '80'}}
+        - {name: b_limit, in: query, required: false, schema: {type: string, default: '95'}}
+      responses:
+        '200':
+          description: Curvas, ou curve null com as issues.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AbcInputsResponse'
+        '400':
+          description: Grupo ou limites inválidos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HttpError'
+        '404':
+          description: Orçamento não encontrado.
   /budgets/{budget_id}/schedule:
     parameters:
       - {name: budget_id, in: path, required: true, schema: {type: integer}}
@@ -221,6 +252,69 @@ paths:
           description: Orçamento finalizado.
 components:
   schemas:
+    AbcInputsResponse:
+      type: object
+      required: [budget_id, monetary_base_date, curve, issues]
+      properties:
+        budget_id: {type: integer}
+        monetary_base_date: {type: string, format: date}
+        curve:
+          oneOf:
+            - type: object
+              properties:
+                a_limit: {type: string}
+                b_limit: {type: string}
+                compositions_cost: {type: string, description: Custo direto das composições.}
+                inputs_cost: {type: string, description: Soma dos insumos dos três grupos.}
+                fic_cost: {type: string}
+                rounding: {type: string, description: compositions_cost - inputs_cost - fic_cost.}
+                group_totals:
+                  type: object
+                  additionalProperties: {type: string}
+                groups:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      group: {type: string, enum: [MA, MO, EQ]}
+                      total_cost: {type: string}
+                      input_count: {type: integer}
+                      classes:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            classification: {type: string, enum: [A, B, C]}
+                            count: {type: integer}
+                            total_cost: {type: string}
+                            participation: {type: string}
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/AbcInputItem'
+            - type: 'null'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationIssue'
+    AbcInputItem:
+      type: object
+      properties:
+        order: {type: integer}
+        code: {type: string}
+        description: {type: string}
+        unit: {type: string}
+        quantity: {type: string, description: 'Soma no orçamento; equipamento: horas produtivas + improdutivas.'}
+        unit_price: {type: [string, 'null'], description: Preço de MA e MO.}
+        productive_quantity: {type: [string, 'null']}
+        unproductive_quantity: {type: [string, 'null']}
+        productive_price: {type: [string, 'null'], description: CHP do equipamento.}
+        unproductive_price: {type: [string, 'null'], description: CHI do equipamento.}
+        total_cost: {type: string}
+        participation: {type: string, description: Percentual do total do grupo.}
+        accumulated_participation: {type: string}
+        classification: {type: string, enum: [A, B, C]}
+        composition_codes: {type: array, items: {type: string}}
     BudgetScheduleInput:
       type: object
       required: [duration_months, start_month]

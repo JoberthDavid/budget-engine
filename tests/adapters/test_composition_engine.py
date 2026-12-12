@@ -169,3 +169,61 @@ def test_adapter_sem_conexao_com_manifold():
 
     with pytest.raises(CompositionProviderUnavailableError, match="manifold-api"):
         adapter.calculate(**CALCULATION)
+
+
+INPUTS_CONTEXT = {key: value for key, value in CALCULATION.items() if key != "overrides"}
+
+
+def test_adapter_valoriza_insumos_pelo_gateway_do_manifold():
+    from app.adapters.composition_engine import INPUTS_GATEWAY_PATH
+
+    adapter, session = _adapter(
+        _response(
+            200,
+            {
+                "composition_id": "1416201",
+                "reference_base_date": "2023-07-01",
+                "monetary_base_date": "2017-01-01",
+                "unit_cost": "0.17",
+                "inputs_cost": "0.161",
+                "fic_cost": "0.008",
+                "unallocated_cost": "0.009",
+                "inputs": [
+                    {
+                        "group": "EQ", "code": "E9571", "description": "Máquina", "unit": "h",
+                        "quantity": "0.002", "unit_price": None,
+                        "productive_quantity": "0.0015", "unproductive_quantity": "0.0005",
+                        "productive_price": "80", "unproductive_price": "40", "total_cost": "0.14",
+                    },
+                    {
+                        "group": "MO", "code": "P9824", "description": "Servente", "unit": "h",
+                        "quantity": "0.001", "unit_price": "21", "productive_quantity": None,
+                        "unproductive_quantity": None, "productive_price": None,
+                        "unproductive_price": None, "total_cost": "0.021",
+                    },
+                ],
+            },
+        )
+    )
+
+    result = adapter.value_inputs(**INPUTS_CONTEXT)
+
+    assert result.unit_cost == Decimal("0.17")
+    assert result.fic_cost == Decimal("0.008")
+    assert [item.code for item in result.inputs] == ["E9571", "P9824"]
+    assert result.inputs[0].productive_price == Decimal("80")
+    assert result.inputs[1].unit_price == Decimal("21")
+
+    args, kwargs = session.post.call_args
+    assert args[0] == f"https://manifold.example{INPUTS_GATEWAY_PATH}"
+    assert kwargs["json"]["composition_code"] == "1416201"
+    assert kwargs["headers"]["Authorization"] == "Bearer service-token"
+
+
+def test_valorizar_insumos_traduz_o_404_da_composicao():
+    adapter, _ = _adapter(
+        _response(502, {"detail": "A integração retornou HTTP 404: Composição 9999999 não encontrada."})
+    )
+
+    with pytest.raises(CompositionNotFoundError, match="9999999"):
+        adapter.value_inputs(**{**INPUTS_CONTEXT, "composition_id": "9999999"})

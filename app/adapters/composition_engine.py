@@ -10,6 +10,7 @@ from pydantic import BaseModel, ValidationError
 from app.ports.composition_calculator import (
     CalculatedComposition,
     CompositionCalculatorPort,
+    CompositionInputsPort,
     CompositionEngineAuthenticationError,
     CompositionEngineConfigurationError,
     CompositionEngineContractError,
@@ -17,6 +18,8 @@ from app.ports.composition_calculator import (
     CompositionProviderRequestError,
     CompositionProviderUnavailableError,
     CompositionOverridesUnsupportedError,
+    ValuedComposition,
+    ValuedInput,
 )
 
 
@@ -26,19 +29,45 @@ class _CompositionEngineResponse(BaseModel):
     unit_cost: Decimal
 
 
+class _ValuedInputResponse(BaseModel):
+    group: str
+    code: str
+    description: str
+    unit: str
+    quantity: Decimal
+    unit_price: Decimal | None = None
+    productive_quantity: Decimal | None = None
+    unproductive_quantity: Decimal | None = None
+    productive_price: Decimal | None = None
+    unproductive_price: Decimal | None = None
+    total_cost: Decimal
+
+
+class _CompositionInputsResponse(BaseModel):
+    composition_id: str
+    reference_base_date: str
+    unit_cost: Decimal
+    inputs_cost: Decimal
+    fic_cost: Decimal
+    unallocated_cost: Decimal
+    inputs: list[_ValuedInputResponse]
+
+
 GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicao/"
+INPUTS_GATEWAY_PATH = "/api/integrations/composition-engine/valorizar-insumos-composicao/"
 
 # O gateway devolve 502 quando o composition-engine responde com erro, e
 # põe o status de origem no detalhe: "A integração retornou HTTP 404: ...".
 _UPSTREAM_STATUS = re.compile(r"retornou HTTP (\d{3})")
 
 
-class CompositionEngineAdapter(CompositionCalculatorPort):
+class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort):
     """Calcula composições no composition-engine pelo gateway do manifold.
 
     O composition-engine só aceita o JWT interno emitido pelo manifold;
-    por isso a chamada passa pela operação calcular-composicao, com o
-    token de serviço do budget-engine (MANIFOLD_API_TOKEN).
+    por isso as chamadas passam pelas operações calcular-composicao e
+    valorizar-insumos-composicao, com o token de serviço do budget-engine
+    (MANIFOLD_API_TOKEN).
     """
 
     def __init__(
@@ -83,14 +112,78 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
                 "contrato para aplicação de overrides."
             )
 
-        payload = {
-            "composition_code": composition_id,
-            "source_file_uf": source_file_uf,
-            "methodology": methodology,
-            "type_system": type_system,
-            "monetary_base_date": monetary_base_date,
-            "reference_base_date": reference_base_date,
-        }
+        body = self._post(
+            GATEWAY_PATH,
+            composition_id=composition_id,
+            payload={
+                "composition_code": composition_id,
+                "source_file_uf": source_file_uf,
+                "methodology": methodology,
+                "type_system": type_system,
+                "monetary_base_date": monetary_base_date,
+                "reference_base_date": reference_base_date,
+            },
+        )
+
+        try:
+            result = _CompositionEngineResponse.model_validate(body)
+        except ValidationError as exc:
+            raise CompositionEngineContractError(
+                "Resposta incompatível com o contrato do composition-engine."
+            ) from exc
+
+        return CalculatedComposition(
+            composition_id=result.composition_id,
+            reference_base_date=result.reference_base_date,
+            unit_cost=result.unit_cost,
+        )
+
+    def value_inputs(
+        self,
+        *,
+        source_file_uf: str,
+        methodology: str,
+        type_system: str,
+        monetary_base_date: str,
+        composition_id: str,
+        reference_base_date: str,
+    ) -> ValuedComposition:
+        self._validate_configuration()
+
+        body = self._post(
+            INPUTS_GATEWAY_PATH,
+            composition_id=composition_id,
+            payload={
+                "composition_code": composition_id,
+                "source_file_uf": source_file_uf,
+                "methodology": methodology,
+                "type_system": type_system,
+                "monetary_base_date": monetary_base_date,
+                "reference_base_date": reference_base_date,
+            },
+        )
+
+        try:
+            result = _CompositionInputsResponse.model_validate(body)
+        except ValidationError as exc:
+            raise CompositionEngineContractError(
+                "Resposta incompatível com o contrato do composition-engine."
+            ) from exc
+
+        return ValuedComposition(
+            composition_id=result.composition_id,
+            reference_base_date=result.reference_base_date,
+            unit_cost=result.unit_cost,
+            inputs_cost=result.inputs_cost,
+            fic_cost=result.fic_cost,
+            unallocated_cost=result.unallocated_cost,
+            inputs=tuple(
+                ValuedInput(**item.model_dump()) for item in result.inputs
+            ),
+        )
+
+    def _post(self, path: str, *, composition_id: str, payload: dict):
+        """POST pelo gateway; traduz os erros e devolve o JSON."""
 
         headers = {
             "Accept": "application/json",
@@ -99,7 +192,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
 
         try:
             response = self.session.post(
-                f"{self.base_url}{GATEWAY_PATH}",
+                f"{self.base_url}{path}",
                 json=payload,
                 headers=headers,
                 timeout=self.timeout,
@@ -145,24 +238,11 @@ class CompositionEngineAdapter(CompositionCalculatorPort):
             )
 
         try:
-            body = response.json()
+            return response.json()
         except ValueError as exc:
             raise CompositionEngineContractError(
                 "O composition-engine retornou JSON inválido."
             ) from exc
-
-        try:
-            result = _CompositionEngineResponse.model_validate(body)
-        except ValidationError as exc:
-            raise CompositionEngineContractError(
-                "Resposta incompatível com o contrato do composition-engine."
-            ) from exc
-
-        return CalculatedComposition(
-            composition_id=result.composition_id,
-            reference_base_date=result.reference_base_date,
-            unit_cost=result.unit_cost,
-        )
 
     @staticmethod
     def _detail(response) -> str:
