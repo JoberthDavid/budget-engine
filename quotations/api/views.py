@@ -24,7 +24,11 @@ Cadastrar a cotação registra que o local oferta o material.
 Reajuste: cada cotação tem uma série dos índices de reajustamento do DNIT
 (pricebook-engine; IGP-DI quando não informada). O preço cotado vai para a
 data-base por I(mês da data-base) / I(mês da cotação), e é esse preço
-reajustado que se compara com o SICRO. O reajuste é calculado a cada
+reajustado que se compara com o SICRO.
+
+Conversão de unidades: a unidade base é a do sistema de referência
+(SICRO). O fator da cotação diz quantas unidades cotadas há numa unidade
+do SICRO; o preço comparado é preço × fator × reajuste. Sem fator, vale 1. O reajuste é calculado a cada
 consulta, também na pesquisa do orçamento: o índice de uma data-base
 futura ainda pode não ter sido publicado.
 
@@ -35,6 +39,7 @@ Cotação usada em orçamento só muda as observações e não pode ser excluíd
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
@@ -65,7 +70,7 @@ from quotations.domain.adjustment import (
     default_series,
     months_needed,
 )
-from quotations.domain.sicro import PricebookError, compare
+from quotations.domain.sicro import PRICE, PricebookError, compare, convert
 from quotations.models import BudgetQuotation, SupplierQuotation
 from security.authentication import ManifoldJWTAuthentication
 
@@ -112,6 +117,10 @@ class QuotationCreateSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     # Série do reajuste; sem ela, IGP-DI.
     adjustment_index_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    # Unidades cotadas por unidade do SICRO; sem ele, 1.
+    unit_conversion_factor = serializers.DecimalField(
+        max_digits=18, decimal_places=6, min_value=Decimal("0.000001"), required=False, allow_null=True
+    )
 
 
 class QuotationUpdateSerializer(serializers.Serializer):
@@ -123,6 +132,9 @@ class QuotationUpdateSerializer(serializers.Serializer):
     source_document = serializers.CharField(max_length=500, required=False, allow_blank=True)
     notes = serializers.CharField(required=False, allow_blank=True)
     adjustment_index_id = serializers.IntegerField(min_value=1, required=False)
+    unit_conversion_factor = serializers.DecimalField(
+        max_digits=18, decimal_places=6, min_value=Decimal("0.000001"), required=False, allow_null=True
+    )
 
 
 class BudgetQuotationCreateSerializer(serializers.Serializer):
@@ -168,6 +180,18 @@ def _adjustment_data(adjustment):
         "factor": _text(adjustment.factor),
         "adjusted_unit_price": _text(adjustment.adjusted_unit_price),
         "error": adjustment.error,
+    }
+
+
+def _conversion_data(unit_price, unit, factor, base_unit):
+    """Conversão para a unidade base (a do SICRO); None sem fator."""
+    if factor is None:
+        return None
+    return {
+        "factor": _text(factor),
+        "from_unit": unit,
+        "to_unit": base_unit,
+        "converted_unit_price": _text(convert(unit_price, factor).quantize(PRICE)),
     }
 
 
@@ -217,6 +241,9 @@ def quotation_data(
             in_use if in_use is not None else quotation.budget_links.exists()
         ),
         "adjustment_index": _index_data(quotation.adjustment_index_id, quotation.adjustment_index_name),
+        "unit_conversion": _conversion_data(
+            quotation.unit_price, quotation.unit, quotation.unit_conversion_factor, quotation.material.unit
+        ),
         "adjustment": _adjustment_data(adjustment),
         "sicro": _comparison_data(comparison),
     }
@@ -242,13 +269,21 @@ def link_data(link: BudgetQuotation, evaluation=(None, None)) -> dict:
         "notes": link.notes,
         "associated_at": link.associated_at.isoformat(),
         "adjustment_index": _index_data(link.adjustment_index_id_snapshot, link.adjustment_index_name_snapshot),
+        "unit_conversion": _conversion_data(
+            link.unit_price_snapshot,
+            link.unit_snapshot,
+            link.unit_conversion_factor_snapshot,
+            link.quotation.material.unit,
+        ),
         "adjustment": _adjustment_data(adjustment),
         "sicro": _comparison_data(comparison),
     }
 
 
-def _evaluate(items, *, uf: str, target: date, code_of, price_of, unit_of, quoted_of, index_of):
-    """Reajuste até a data-base e comparação com o SICRO de cada item.
+def _evaluate(items, *, uf: str, target: date, code_of, price_of, unit_of, quoted_of, index_of, factor_of):
+    """Conversão, reajuste até a data-base e comparação com o SICRO de cada item.
+
+    O reajuste parte do preço já na unidade do SICRO (preço × fator).
 
     Uma consulta de preços SICRO para a lista, uma de séries e uma de
     valores por série usada. Falha do pricebook vira mensagem, e a lista
@@ -272,7 +307,13 @@ def _evaluate(items, *, uf: str, target: date, code_of, price_of, unit_of, quote
             months = sorted({m for member in members for m in months_needed(quoted_of(member), target)})
             values = index_port.values(index_id, months)
             for member in members:
-                adjustments[member.pk] = adjust(price_of(member), quoted_of(member), target, item_series, values)
+                adjustments[member.pk] = adjust(
+                    convert(price_of(member), factor_of(member)),
+                    quoted_of(member),
+                    target,
+                    item_series,
+                    values,
+                )
     except PricebookError as exc:
         adjustments, adjustment_error = {}, str(exc)
 
@@ -289,7 +330,9 @@ def _evaluate(items, *, uf: str, target: date, code_of, price_of, unit_of, quote
         if price is not None:
             adjustment = adjustments.get(item.pk)
             adjusted = adjustment.adjusted_unit_price if adjustment else None
-            comparisons[item.pk] = compare(adjusted, unit_of(item), price)
+            comparisons[item.pk] = compare(
+                adjusted, unit_of(item), price, converted=factor_of(item) is not None
+            )
 
     evaluations = {
         item.pk: (adjustments.get(item.pk), comparisons.get(item.pk))
@@ -376,6 +419,7 @@ def quotations(request):
             unit_of=lambda item: item.unit,
             quoted_of=lambda item: item.quoted_at,
             index_of=lambda item: item.adjustment_index_id,
+            factor_of=lambda item: item.unit_conversion_factor,
         )
 
     return Response(
@@ -445,6 +489,7 @@ def _create_quotation(request):
                 notes=data["notes"],
                 adjustment_index_id=series.id,
                 adjustment_index_name=series.label,
+                unit_conversion_factor=data.get("unit_conversion_factor"),
             )
             quotation.save()
     except DjangoValidationError as exc:
@@ -507,7 +552,7 @@ def quotation_detail(request, quotation_id):
 
 
 def _budget_links_response(budget: Budget) -> Response:
-    links = list(budget.quotation_links.order_by("material_code_snapshot", "unit_price_snapshot", "id"))
+    links = list(budget.quotation_links.select_related("quotation__material").order_by("material_code_snapshot", "unit_price_snapshot", "id"))
     evaluations, sicro_error, adjustment_error = _evaluate(
         links,
         uf=budget.source_file_uf.upper(),
@@ -517,6 +562,7 @@ def _budget_links_response(budget: Budget) -> Response:
         unit_of=lambda link: link.unit_snapshot,
         quoted_of=lambda link: link.quoted_at_snapshot,
         index_of=lambda link: link.adjustment_index_id_snapshot,
+        factor_of=lambda link: link.unit_conversion_factor_snapshot,
     )
     return Response(
         {

@@ -348,6 +348,7 @@ paths:
                 source_document: {type: string}
                 notes: {type: string}
                 adjustment_index_id: {type: integer, description: Série do reajuste (pricebook-engine).}
+                unit_conversion_factor: {type: [string, 'null'], description: Conversão de unidades; null remove.}
       responses:
         '200':
           description: Cotação alterada.
@@ -429,11 +430,21 @@ components:
       properties:
         id: {type: integer}
         name: {type: string, description: 'Ex.: "IGP-DI (08/1994 = 100)".'}
+    UnitConversion:
+      type: [object, 'null']
+      description: >
+        Conversão para a unidade base (a do SICRO); nula sem fator.
+        converted_unit_price = unit_price × factor.
+      properties:
+        factor: {type: string}
+        from_unit: {type: string, description: Unidade cotada.}
+        to_unit: {type: string, description: Unidade do SICRO.}
+        converted_unit_price: {type: string}
     Adjustment:
       type: [object, 'null']
       description: >
         Reajuste até a data-base: adjusted_unit_price = unit_price ×
-        target_index / quotation_index. Sem um dos índices, os valores vêm
+        conversão de unidades × target_index / quotation_index. Sem um dos índices, os valores vêm
         nulos e error explica.
       properties:
         index_id: {type: integer}
@@ -452,7 +463,7 @@ components:
         data_base: {type: string, format: date}
         unit: {type: string}
         unit_price: {type: string}
-        comparable: {type: boolean, description: false quando a unidade da cotação difere da SICRO.}
+        comparable: {type: boolean, description: false quando a unidade da cotação difere da SICRO e não há conversão.}
         difference: {type: [string, 'null'], description: Reajustado − SICRO; nula sem reajuste.}
         difference_percent: {type: [string, 'null']}
     QuotationInput:
@@ -471,6 +482,12 @@ components:
         adjustment_index_id:
           type: [integer, 'null']
           description: Série dos índices de reajustamento (pricebook-engine). Sem ela, IGP-DI.
+        unit_conversion_factor:
+          type: [string, 'null']
+          description: >
+            Conversão de unidades, com a unidade do SICRO como base: quantas
+            unidades cotadas há em uma unidade do SICRO (ex.: 1,5 t/m³). O preço
+            comparado é unit_price × fator × reajuste. Sem ele, 1.
     Quotation:
       type: object
       properties:
@@ -488,6 +505,7 @@ components:
         notes: {type: string}
         in_use: {type: boolean, description: Usada em algum orçamento.}
         adjustment_index: {$ref: '#/components/schemas/IndexRef'}
+        unit_conversion: {$ref: '#/components/schemas/UnitConversion'}
         adjustment: {$ref: '#/components/schemas/Adjustment'}
         sicro: {$ref: '#/components/schemas/SicroComparison'}
     BudgetQuotation:
@@ -510,6 +528,7 @@ components:
         notes: {type: string}
         associated_at: {type: string, format: date-time}
         adjustment_index: {$ref: '#/components/schemas/IndexRef'}
+        unit_conversion: {$ref: '#/components/schemas/UnitConversion'}
         adjustment: {$ref: '#/components/schemas/Adjustment'}
         sicro: {$ref: '#/components/schemas/SicroComparison'}
     AbcInputsResponse:

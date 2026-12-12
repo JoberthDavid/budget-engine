@@ -61,6 +61,18 @@ class SupplierQuotation(models.Model):
     adjustment_index_id = models.PositiveIntegerField(null=True, blank=True)
     adjustment_index_name = models.CharField(max_length=200, blank=True, default="")
 
+    # Conversão de unidades: quantas unidades cotadas há em uma unidade do
+    # sistema de referência (SICRO), que é a unidade base. O preço na
+    # unidade do SICRO é preço cotado × fator. Nulo: sem conversão (1).
+    # Ex.: areia cotada em t, SICRO em m³, 1,5 t/m³ → fator 1,5.
+    unit_conversion_factor = models.DecimalField(
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.000001"))],
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -188,6 +200,9 @@ class BudgetQuotation(models.Model):
     )
     adjustment_index_id_snapshot = models.PositiveIntegerField(null=True, blank=True)
     adjustment_index_name_snapshot = models.CharField(max_length=200, blank=True, default="")
+    unit_conversion_factor_snapshot = models.DecimalField(
+        max_digits=18, decimal_places=6, null=True, blank=True
+    )
 
     notes = models.TextField(blank=True, default="")
     associated_at = models.DateTimeField(auto_now_add=True)
@@ -240,6 +255,7 @@ class BudgetQuotation(models.Model):
                 "source_document_snapshot",
                 "adjustment_index_id_snapshot",
                 "adjustment_index_name_snapshot",
+                "unit_conversion_factor_snapshot",
                 "associated_at",
             ]
 
@@ -307,6 +323,7 @@ class BudgetQuotation(models.Model):
                 self.source_document_snapshot = quotation.source_document
                 self.adjustment_index_id_snapshot = quotation.adjustment_index_id
                 self.adjustment_index_name_snapshot = quotation.adjustment_index_name
+                self.unit_conversion_factor_snapshot = quotation.unit_conversion_factor
 
             self.full_clean()
             super().save(*args, **kwargs)

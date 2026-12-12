@@ -479,3 +479,83 @@ class AdjustmentTests(QuotationAPITestBase):
         link = BudgetQuotation.objects.get()
         self.assertEqual((link.adjustment_index_id_snapshot, link.adjustment_index_name_snapshot),
                          (7, "INCC (08/1994 = 100)"))
+
+
+class UnitConversionTests(QuotationAPITestBase):
+    """Conversão de unidades: a base é a unidade do SICRO; preço × fator × reajuste."""
+
+    def compared(self, **overrides):
+        self.create(**overrides)
+        return self.client.get(
+            "/quotations", {"compare_uf": "DF", "compare_data_base": "2023-07-01"}
+        ).json()["results"][0]
+
+    def test_sem_fator_nao_ha_conversao(self):
+        body = self.create().json()
+        self.assertIsNone(body["unit_conversion"])
+
+    def test_converte_reajusta_e_compara_na_unidade_do_sicro(self):
+        # 110 R$/t × 1,5 t/m³ = 165 R$/m³; × 1000/1100 = 150; SICRO 80.
+        item = self.compared(unit="t", unit_price="110", unit_conversion_factor="1.5")
+        self.assertEqual(item["unit_conversion"], {
+            "factor": "1.500000",
+            "from_unit": "t",
+            "to_unit": "m³",
+            "converted_unit_price": "165.0000",
+        })
+        self.assertEqual(item["adjustment"]["adjusted_unit_price"], "150.0000")
+        self.assertTrue(item["sicro"]["comparable"])
+        self.assertEqual(item["sicro"]["difference"], "70.0000")
+        self.assertEqual(item["sicro"]["difference_percent"], "87.50")
+
+    def test_unidade_diferente_sem_fator_nao_compara(self):
+        item = self.compared(unit="t", unit_price="110")
+        self.assertIsNone(item["unit_conversion"])
+        self.assertFalse(item["sicro"]["comparable"])
+
+    def test_fator_com_a_mesma_unidade_tambem_multiplica(self):
+        # Ex.: perdas ou empolamento: 88 × 1,1 × 1000/1100 = 88.
+        item = self.compared(unit_price="88", unit_conversion_factor="1.1")
+        self.assertEqual(item["adjustment"]["adjusted_unit_price"], "88.0000")
+        self.assertEqual(item["sicro"]["difference_percent"], "10.00")
+
+    def test_fator_precisa_ser_positivo(self):
+        response = self.create(unit_conversion_factor="0")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("unit_conversion_factor", response.json()["details"])
+
+    def test_altera_e_remove_o_fator(self):
+        quotation_id = self.create(unit="t").json()["id"]
+        response = self.client.patch(
+            f"/quotations/{quotation_id}", {"unit_conversion_factor": "1.5"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["unit_conversion"]["converted_unit_price"], "132.0000")
+        response = self.client.patch(
+            f"/quotations/{quotation_id}", {"unit_conversion_factor": None}, format="json"
+        )
+        self.assertIsNone(response.json()["unit_conversion"])
+
+    def test_cotacao_em_uso_nao_muda_o_fator(self):
+        quotation_id = self.create().json()["id"]
+        self.client.post(f"/budgets/{self.budget.pk}/quotations", {"quotation_id": quotation_id}, format="json")
+        response = self.client.patch(
+            f"/quotations/{quotation_id}", {"unit_conversion_factor": "2"}, format="json"
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_pesquisa_do_orcamento_usa_o_fator_do_snapshot(self):
+        quotation_id = self.create(unit="t", unit_price="110", unit_conversion_factor="1.5").json()["id"]
+        self.client.post(f"/budgets/{self.budget.pk}/quotations", {"quotation_id": quotation_id}, format="json")
+        self.assertEqual(BudgetQuotation.objects.get().unit_conversion_factor_snapshot, Decimal("1.5"))
+
+        item = self.client.get(f"/budgets/{self.budget.pk}/quotations").json()["results"][0]
+        self.assertEqual(item["unit_conversion"]["to_unit"], "m³")
+        # Orçamento em 07/2023: 165 × 1000/1100 = 150; SICRO 80.
+        self.assertEqual(item["adjustment"]["adjusted_unit_price"], "150.0000")
+        self.assertEqual(item["sicro"]["difference_percent"], "87.50")
+
+    def test_comparacao_convertida_ignora_a_unidade_cotada(self):
+        result = compare(Decimal("120"), "t", sicro("M0191", "100.00", unit="m³"), converted=True)
+        self.assertTrue(result.comparable)
+        self.assertEqual(result.difference_percent, Decimal("20.00"))
