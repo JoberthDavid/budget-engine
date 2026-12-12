@@ -1,11 +1,9 @@
-from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from ner.models import (
     MowingWorkloadCalculation,
     MowingWorkloadCalculationStation,
     MowingWorkloadLocation,
-    PluviometricStation,
 )
 
 
@@ -48,32 +46,11 @@ class SaveNERCalculationService:
             if item.considered
         ]
 
-        station_codes = [
-            item.station_code
-            for item in selected_stations
-        ]
-
-        database_stations = {
-            station.code: station
-            for station in PluviometricStation.objects.filter(
-                code__in=station_codes
-            )
-        }
-
-        if len(database_stations) != len(station_codes):
-            raise ValidationError(
-                "Uma ou mais estações utilizadas no cálculo "
-                "não estão mais disponíveis no cadastro."
-            )
-
         records = []
 
         for item in selected_stations:
-            station = database_stations[item.station_code]
-
             record = MowingWorkloadCalculationStation(
                 calculation=calculation,
-                station=station,
                 sequence=item.sequence,
                 distance_km=item.distance_km,
                 weight=item.weight,
@@ -83,7 +60,7 @@ class SaveNERCalculationService:
                 latitude_snapshot=item.latitude,
                 longitude_snapshot=item.longitude,
                 nere_snapshot=item.nere,
-                nd_snapshot=station.nd,
+                nd_snapshot=item.nd,
             )
 
             record.full_clean()

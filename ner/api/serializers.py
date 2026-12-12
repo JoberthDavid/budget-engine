@@ -1,6 +1,5 @@
 from rest_framework import serializers
 
-from ner.models import PluviometricStation
 
 
 class NERCalculationRequestSerializer(serializers.Serializer):
@@ -61,8 +60,6 @@ class NERLocationResponseSerializer(serializers.Serializer):
 
 
 class NERCalculationStationResponseSerializer(serializers.Serializer):
-    station_id = serializers.IntegerField()
-
     sequence = serializers.IntegerField()
 
     station_code = serializers.CharField(
@@ -151,21 +148,3 @@ class NERCalculationResponseSerializer(serializers.Serializer):
     stations = NERCalculationStationResponseSerializer(
         many=True,
     )
-
-
-class PluviometricStationResponseSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = PluviometricStation
-        fields = (
-            "id",
-            "code",
-            "name",
-            "municipality",
-            "state",
-            "operator",
-            "latitude",
-            "longitude",
-            "nd",
-            "nere",
-            "norm_reference",
-        )

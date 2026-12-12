@@ -10,8 +10,8 @@ from ner.models import (
     MowingWorkloadCalculation,
     MowingWorkloadCalculationStation,
     MowingWorkloadLocation,
-    PluviometricStation,
 )
+from ner.tests.stations import station, use_stations
 from unittest.mock import patch
 
 
@@ -19,18 +19,7 @@ from unittest.mock import patch
 class NERApplicationTestCase(TestCase):
 
     def setUp(self):
-        self.stations = [
-            PluviometricStation.objects.create(
-                code=f"ST{i}",
-                name=f"Estação {i}",
-                municipality="Brasília",
-                state="DF",
-                latitude=Decimal(f"-15.{i}00000"),
-                longitude=Decimal("-47.900000"),
-                nere=Decimal("3.50"),
-            )
-            for i in range(1, 6)
-        ]
+        self.stations = use_stations(self, [station(i) for i in range(1, 6)])
 
     def test_calculate_ner_uses_registered_stations(self):
         service = CalculateNERService()
@@ -92,16 +81,11 @@ class NERApplicationTestCase(TestCase):
         )
 
         record = calculation.stations.first()
+        source = next(s for s in self.stations if s.code == record.station_code_snapshot)
 
-        self.assertEqual(
-            record.station_code_snapshot,
-            record.station.code,
-        )
-
-        self.assertEqual(
-            record.nere_snapshot,
-            record.station.nere,
-        )
+        self.assertEqual(record.station_name_snapshot, source.name)
+        self.assertEqual(record.nere_snapshot, source.nere)
+        self.assertEqual(record.nd_snapshot, source.nd)
 
     def test_save_calculation_rolls_back_on_station_persistence_failure(self):
         result = CalculateNERService().execute(

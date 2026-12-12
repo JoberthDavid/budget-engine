@@ -1,22 +1,23 @@
 from decimal import Decimal
 
-from ner.domain.calculator import (
-    NERCalculator,
-    PluviometricStationInput,
-)
-from ner.models import PluviometricStation
+from ner.domain.calculator import NERCalculator
+from ner.domain.station_provider import StationProviderPort
 
 
 class CalculateNERService:
     """
     Serviço de aplicação responsável por:
-    - consultar as estações pluviométricas;
-    - converter os modelos em objetos do domínio;
+    - ler as estações pluviométricas (cadastro do pricebook-engine);
     - executar a calculadora NER.
     """
 
-    def __init__(self, calculator=None):
+    def __init__(self, calculator=None, station_provider: StationProviderPort | None = None):
         self.calculator = calculator or NERCalculator()
+        if station_provider is None:
+            from ner.adapters.pricebook_stations import PricebookStationAdapter
+
+            station_provider = PricebookStationAdapter()
+        self.station_provider = station_provider
 
     def execute(
         self,
@@ -25,25 +26,12 @@ class CalculateNERService:
         station_count=5,
         adjustment=0,
     ):
-        stations = PluviometricStation.objects.all().order_by("code")
-
-        station_inputs = [
-            PluviometricStationInput(
-                code=station.code,
-                name=station.name,
-                municipality=station.municipality,
-                state=station.state,
-                latitude=Decimal(station.latitude),
-                longitude=Decimal(station.longitude),
-                nere=Decimal(station.nere),
-            )
-            for station in stations
-        ]
+        stations = sorted(self.station_provider.list_stations(), key=lambda station: station.code)
 
         return self.calculator.calculate(
             latitude=Decimal(str(latitude)),
             longitude=Decimal(str(longitude)),
-            stations=station_inputs,
+            stations=stations,
             station_count=station_count,
             adjustment=adjustment,
         )

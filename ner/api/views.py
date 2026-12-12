@@ -1,6 +1,4 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db.models import Q
-
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -12,15 +10,11 @@ from rest_framework.decorators import (
 
 from security.authentication import ManifoldJWTAuthentication
 
-from ner.api.permissions import (
-    HasNERStationsReadScope,
-    HasNERCalculationsCreateScope,
-)
+from ner.api.permissions import HasNERCalculationsCreateScope
 
 from ner.api.serializers import (
     NERCalculationRequestSerializer,
     NERCalculationResponseSerializer,
-    PluviometricStationResponseSerializer,
 )
 from ner.application.calculate_ner import CalculateNERService
 from ner.application.save_ner_calculation import (
@@ -29,51 +23,8 @@ from ner.application.save_ner_calculation import (
 from ner.domain.exceptions import (
     NERCalculationError,
 )
-from ner.models import (
-    MowingWorkloadCalculation,
-    PluviometricStation,
-)
-
-
-@api_view(["GET"])
-@authentication_classes([ManifoldJWTAuthentication])
-@permission_classes([HasNERStationsReadScope])
-def list_ner_stations(request):
-    stations = PluviometricStation.objects.all()
-
-    code = request.query_params.get("code")
-    state = request.query_params.get("state")
-    municipality = request.query_params.get("municipality")
-    search = request.query_params.get("search")
-
-    if code:
-        stations = stations.filter(code=code.strip())
-
-    if state:
-        stations = stations.filter(state__iexact=state.strip())
-
-    if municipality:
-        stations = stations.filter(
-            municipality__icontains=municipality.strip()
-        )
-
-    if search:
-        search = search.strip()
-        stations = stations.filter(
-            Q(code__icontains=search)
-            | Q(name__icontains=search)
-            | Q(municipality__icontains=search)
-            | Q(state__icontains=search)
-        )
-
-    stations = stations.order_by("code")
-
-    serializer = PluviometricStationResponseSerializer(
-        stations,
-        many=True,
-    )
-
-    return Response(serializer.data)
+from ner.domain.station_provider import StationProviderError
+from ner.models import MowingWorkloadCalculation
 
 
 @api_view(["POST"])
@@ -106,6 +57,12 @@ def create_ner_calculation(request):
         return Response(
             {"detail": str(exc)},
             status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    except StationProviderError as exc:
+        return Response(
+            {"detail": str(exc)},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 
     except DjangoValidationError as exc:

@@ -1,100 +1,11 @@
 from django.contrib import admin
 
 from ner.models import (
-    PluviometricStation,
     MowingWorkloadLocation,
     MowingWorkloadCalculation,
     MowingWorkloadCalculationStation,
     BudgetMowingWorkload,
 )
-
-
-@admin.register(PluviometricStation)
-class PluviometricStationAdmin(admin.ModelAdmin):
-
-    list_display = (
-        "id",
-        "code",
-        "name",
-        "municipality",
-        "state",
-        "operator",
-        "nere",
-    )
-
-    list_filter = (
-        "state",
-        "operator",
-    )
-
-    search_fields = (
-        "code",
-        "name",
-        "municipality",
-        "operator",
-    )
-
-    ordering = (
-        "state",
-        "municipality",
-        "code",
-    )
-
-    fieldsets = (
-        (
-            "Identificação",
-            {
-                "fields": (
-                    "code",
-                    "name",
-                    "operator",
-                )
-            },
-        ),
-        (
-            "Localização",
-            {
-                "fields": (
-                    "municipality",
-                    "state",
-                    "latitude",
-                    "longitude",
-                )
-            },
-        ),
-        (
-            "Dados técnicos",
-            {
-                "fields": (
-                    "nd",
-                    "nere",
-                    "norm_reference",
-                )
-            },
-        ),
-        (
-            "Auditoria",
-            {
-                "fields": (
-                    "created_at",
-                    "updated_at",
-                )
-            },
-        ),
-    )
-
-    readonly_fields = (
-        "created_at",
-        "updated_at",
-    )
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    def get_actions(self, request):
-        actions = super().get_actions(request)
-        actions.pop("delete_selected", None)
-        return actions
 
 
 @admin.register(MowingWorkloadLocation)
@@ -302,8 +213,6 @@ class MowingWorkloadCalculationStationAdmin(admin.ModelAdmin):
     search_fields = (
         "station_code_snapshot",
         "station_name_snapshot",
-        "station__code",
-        "station__name",
     )
 
     ordering = (
@@ -313,7 +222,6 @@ class MowingWorkloadCalculationStationAdmin(admin.ModelAdmin):
 
     readonly_fields = (
         "calculation",
-        "station",
         "sequence",
         "distance_km",
         "weight",

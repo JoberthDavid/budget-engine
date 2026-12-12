@@ -8,8 +8,8 @@ from ner.models import (
     MowingWorkloadCalculation,
     MowingWorkloadCalculationStation,
     MowingWorkloadLocation,
-    PluviometricStation,
 )
+from ner.tests.stations import station, use_stations
 
 
 class NERCalculationAPITestCase(TestCase):
@@ -25,27 +25,12 @@ class NERCalculationAPITestCase(TestCase):
             token={
                 "sub": "user:test",
                 "scope": [
-                    "ner:stations:read",
                     "ner:calculations:create",
                 ],
             },
         )
 
-        self.stations = [
-            PluviometricStation.objects.create(
-                code=f"ST{i}",
-                name=f"Estação {i}",
-                municipality="Brasília",
-                state="DF",
-                operator="INMET",
-                latitude=Decimal(f"-15.{i}00000"),
-                longitude=Decimal("-47.900000"),
-                nd=Decimal("0.025430"),
-                nere=Decimal("3.50"),
-                norm_reference="DNIT 182/2018 - PRO",
-            )
-            for i in range(1, 6)
-        ]
+        self.stations = use_stations(self, [station(i) for i in range(1, 6)])
 
         self.payload = {
             "latitude": "-15.780000",
@@ -168,9 +153,7 @@ class NERCalculationAPITestCase(TestCase):
         )
 
     def test_insufficient_stations_returns_400_without_persistence(self):
-        PluviometricStation.objects.filter(
-            code__in=["ST4", "ST5"]
-        ).delete()
+        self.stations[:] = [s for s in self.stations if s.code not in ("ST4", "ST5")]
 
         response = self.client.post(
             "/ner/calculations",
@@ -190,15 +173,6 @@ class NERCalculationAPITestCase(TestCase):
             0,
         )
 
-    def test_post_method_is_not_allowed_on_station_list(self):
-        response = self.client.post(
-            "/ner/stations",
-            data=self.payload,
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, 405)
-
     def test_calculation_response_contains_station_snapshots(self):
         response = self.client.post(
             "/ner/calculations",
@@ -211,7 +185,6 @@ class NERCalculationAPITestCase(TestCase):
         station_data = response.json()["stations"][0]
 
         expected_fields = {
-            "station_id",
             "sequence",
             "station_code",
             "station_name",
@@ -247,23 +220,19 @@ class NERCalculationAPITestCase(TestCase):
             pk=response.json()["id"]
         )
 
-        station = self.stations[0]
-
         record = MowingWorkloadCalculationStation.objects.get(
             calculation=calculation,
-            station=station,
+            station_code_snapshot="ST1",
         )
 
         original_name = record.station_name_snapshot
         original_nere = record.nere_snapshot
         original_latitude = record.latitude_snapshot
         original_nd = record.nd_snapshot
+        self.assertEqual((original_nere, original_nd), (Decimal("3.50"), Decimal("0.025430")))
 
-        station.name = "Estação alterada"
-        station.nere = Decimal("5.50")
-        station.latitude = Decimal("-16.000000")
-        station.nd = Decimal("0.050000")
-        station.save()
+        # O cadastro do pricebook-engine muda depois do cálculo.
+        self.stations[0] = station(1, nere="5.50", nd="0.050000")
 
         record.refresh_from_db()
 

@@ -39,7 +39,7 @@ class PluviometricStationInput:
     """
     Representação mínima de uma estação para o cálculo.
 
-    Não depende do model PluviometricStation.
+    Vem do cadastro do pricebook-engine (StationProviderPort).
     """
 
     code: str
@@ -49,6 +49,7 @@ class PluviometricStationInput:
     latitude: Decimal
     longitude: Decimal
     nere: Decimal
+    nd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,8 @@ class StationCalculationResult:
     weighted_nere: Decimal
 
     considered: bool
+
+    nd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -231,6 +234,7 @@ class NERCalculator:
                         weight=weight,
                         weighted_nere=weighted_station_nere,
                         considered=considered,
+                        nd=station.nd,
                     )
                 )
             weighted_nere = (

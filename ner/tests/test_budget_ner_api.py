@@ -1,11 +1,11 @@
-from decimal import Decimal
 from types import SimpleNamespace
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from app.models import Budget, Project
-from ner.models import BudgetMowingWorkload, PluviometricStation
+from ner.models import BudgetMowingWorkload
+from ner.tests.stations import station, use_stations
 
 
 class BudgetNERAPITests(TestCase):
@@ -18,19 +18,7 @@ class BudgetNERAPITests(TestCase):
             "budgets:budgets:delete",
         )
 
-        for i in range(1, 6):
-            PluviometricStation.objects.create(
-                code=f"ST{i}",
-                name=f"Estação {i}",
-                municipality="Brasília",
-                state="DF",
-                operator="INMET",
-                latitude=Decimal(f"-15.{i}00000"),
-                longitude=Decimal("-47.900000"),
-                nd=Decimal("0.025430"),
-                nere=Decimal("3.50"),
-                norm_reference="DNIT 182/2018 - PRO",
-            )
+        use_stations(self, [station(i) for i in range(1, 6)])
 
         project = Project.objects.create(code="PRJ", name="Projeto")
         self.budget = Budget.objects.create(

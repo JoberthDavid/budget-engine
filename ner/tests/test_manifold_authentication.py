@@ -95,7 +95,7 @@ class ManifoldJWTAuthenticationTests(TestCase):
             "scope": (
                 scopes
                 if scopes is not None
-                else ["ner:stations:read"]
+                else ["budgets:projects:read"]
             ),
             "iat": now,
             "exp": (
@@ -132,7 +132,7 @@ class ManifoldJWTAuthenticationTests(TestCase):
             headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
 
         return self.client.get(
-            "/ner/stations",
+            "/projects",
             **headers,
         )
 
