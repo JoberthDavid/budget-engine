@@ -22,5 +22,6 @@ class HasBudgetQuotationScope(_MethodScope):
     method_scopes = {
         "GET": "budgets:budgets:read",
         "POST": "budgets:budgets:update",
+        "PATCH": "budgets:budgets:update",
         "DELETE": "budgets:budgets:update",
     }

@@ -14,8 +14,17 @@ Pesquisa de preços do orçamento (cotações usadas, com snapshot):
 
     GET    budgets/<id>/quotations             com a comparação na UF e na
                                                data-base monetária do orçamento
+                                               e o frete até a obra
     POST   budgets/<id>/quotations             {"quotation_id", "notes"}
+    PATCH  budgets/<id>/quotations/<link_id>   frete: {"destination",
+                                               "km": {"LN", "RP", "PV", "FO"}}
     DELETE budgets/<id>/quotations/<link_id>
+
+Frete até a obra (UC-8b, quotations/domain/delivery.py): km por tipo de
+via × custo da composição de transporte do SICRO para o material (R$/t·km)
+× massa por unidade do SICRO. Sem km na cotação, vale a rota do material
+nos transportes do orçamento. Preço posto na obra = preço reajustado na
+unidade do SICRO + frete por unidade.
 
 O material é o código SICRO: a descrição e a unidade vêm do pricebook-engine
 (data-base mais recente), e a tabela de materiais local guarda uma cópia.
@@ -70,6 +79,8 @@ from quotations.domain.adjustment import (
     default_series,
     months_needed,
 )
+from quotations.delivery_service import budget_deliveries
+from quotations.domain.delivery import VIAS, Delivery
 from quotations.domain.sicro import PRICE, PricebookError, compare, convert
 from quotations.models import BudgetQuotation, SupplierQuotation
 from security.authentication import ManifoldJWTAuthentication
@@ -135,6 +146,22 @@ class QuotationUpdateSerializer(serializers.Serializer):
     unit_conversion_factor = serializers.DecimalField(
         max_digits=18, decimal_places=6, min_value=Decimal("0.000001"), required=False, allow_null=True
     )
+
+
+class BudgetQuotationFreightSerializer(serializers.Serializer):
+    destination = serializers.CharField(max_length=200, allow_blank=True, required=False)
+    km = serializers.DictField(
+        child=serializers.DecimalField(max_digits=12, decimal_places=3, min_value=Decimal("0")),
+        required=False,
+    )
+
+    def validate_km(self, value):
+        unknown = sorted(set(value) - set(VIAS))
+        if unknown:
+            raise serializers.ValidationError(
+                f"Tipos de via desconhecidos: {', '.join(unknown)} (use {', '.join(VIAS)})."
+            )
+        return value
 
 
 class BudgetQuotationCreateSerializer(serializers.Serializer):
@@ -249,7 +276,51 @@ def quotation_data(
     }
 
 
-def link_data(link: BudgetQuotation, evaluation=(None, None)) -> dict:
+def _km_data(km) -> dict:
+    return {via: _text(km[via] if km.get(via) is not None else Decimal("0.000")) for via in VIAS}
+
+
+def _transport_data(link: BudgetQuotation, item: Delivery | None) -> dict:
+    if item is None:
+        return {"destination": link.destination, "km": _km_data(link.km()), "source": None}
+    suggestion = item.suggestion
+    return {
+        "destination": link.destination,
+        "km": _km_data(link.km()),
+        "source": item.source,
+        "applied": {"destination": item.destination, "km": _km_data(item.km)},
+        "suggestion": (
+            {
+                "origin": suggestion.origin,
+                "destination": suggestion.destination,
+                "km": _km_data(suggestion.km),
+                "services": suggestion.services,
+            }
+            if suggestion
+            else None
+        ),
+        "mass_per_unit": _text(item.mass_per_unit),
+        "mass_data_base": item.mass_data_base,
+        "mass_substituted": item.mass_substituted,
+        "lines": [
+            {
+                "via": line.via,
+                "km": _text(line.km),
+                "transport_code": line.transport_code,
+                "transport_description": line.transport_description,
+                "unit_cost": _text(line.unit_cost),
+                "cost_per_ton": _text(line.cost_per_ton),
+            }
+            for line in item.lines
+        ],
+        "cost_per_ton": _text(item.cost_per_ton),
+        "cost_per_unit": _text(item.cost_per_unit),
+        "delivered_unit_price": _text(item.delivered_unit_price),
+        "error": item.error,
+    }
+
+
+def link_data(link: BudgetQuotation, evaluation=(None, None), delivery: Delivery | None = None) -> dict:
     adjustment, comparison = evaluation
     return {
         "id": link.pk,
@@ -277,6 +348,7 @@ def link_data(link: BudgetQuotation, evaluation=(None, None)) -> dict:
         ),
         "adjustment": _adjustment_data(adjustment),
         "sicro": _comparison_data(comparison),
+        "transport": _transport_data(link, delivery),
     }
 
 
@@ -564,6 +636,7 @@ def _budget_links_response(budget: Budget) -> Response:
         index_of=lambda link: link.adjustment_index_id_snapshot,
         factor_of=lambda link: link.unit_conversion_factor_snapshot,
     )
+    deliveries, transport_error = budget_deliveries(budget, links, evaluations)
     return Response(
         {
             "budget_id": budget.pk,
@@ -574,7 +647,11 @@ def _budget_links_response(budget: Budget) -> Response:
             },
             "sicro_error": sicro_error,
             "adjustment_error": adjustment_error,
-            "results": [link_data(link, evaluations.get(link.pk, (None, None))) for link in links],
+            "transport_error": transport_error,
+            "results": [
+                link_data(link, evaluations.get(link.pk, (None, None)), deliveries.get(link.pk))
+                for link in links
+            ],
         }
     )
 
@@ -616,7 +693,7 @@ def budget_quotations(request, budget_id):
     return Response(link_data(link), status=status.HTTP_201_CREATED)
 
 
-@api_view(["DELETE"])
+@api_view(["PATCH", "DELETE"])
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasBudgetQuotationScope])
 def budget_quotation_detail(request, budget_id, link_id):
@@ -625,5 +702,22 @@ def budget_quotation_detail(request, budget_id, link_id):
     if link.budget.status == Budget.Status.FINALIZED:
         return Response({"detail": FINALIZED_DETAIL}, status=status.HTTP_409_CONFLICT)
 
-    link.delete()
-    return Response(status=status.HTTP_204_NO_CONTENT)
+    if request.method == "DELETE":
+        link.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    # PATCH: frete até a obra. km ausente mantém o valor; via ausente em
+    # "km" vira 0 (o corpo traz a rota inteira).
+    serializer = BudgetQuotationFreightSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    if "destination" in data:
+        link.destination = data["destination"].strip()
+    if "km" in data:
+        for via in VIAS:
+            setattr(link, f"km_{via.lower()}", data["km"].get(via, Decimal("0")))
+    try:
+        link.save()
+    except DjangoValidationError as exc:
+        return _validation_response(exc)
+    return _budget_links_response(link.budget)

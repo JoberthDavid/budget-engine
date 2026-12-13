@@ -56,6 +56,39 @@ class FakePrices:
         return max(rows, key=lambda p: p.data_base, default=None)
 
 
+class FakeUnitMasses:
+    """Massas por unidade e transportes do pricebook (buscar-massas-unitarias)."""
+
+    def __init__(self, materials=None):
+        self.table = dict(materials or {})
+        self.error = None
+        self.calls = []
+
+    def materials(self, codes, *, data_base):
+        self.calls.append((tuple(sorted(codes)), data_base))
+        if self.error:
+            raise PricebookError(self.error)
+        return {code: self.table[code] for code in codes if code in self.table}
+
+
+class FakeTransportEngine:
+    """composition-engine falso: fatores de transporte e custo das composições."""
+
+    def __init__(self, factors=None, prices=None):
+        self.factors = dict(factors or {})
+        self.prices = dict(prices or {})
+        self.price_calls = []
+
+    def transport_factors(self, *, composition_id, **_):
+        return self.factors.get(composition_id, [])
+
+    def calculate(self, *, composition_id, reference_base_date, **_):
+        from app.ports.composition_calculator import CalculatedComposition
+
+        self.price_calls.append((composition_id, reference_base_date))
+        return CalculatedComposition(composition_id, reference_base_date, self.prices[composition_id])
+
+
 def month(text):
     return date.fromisoformat(f"{text}-01")
 
@@ -124,6 +157,16 @@ class QuotationAPITestBase(TestCase):
         patcher = patch("quotations.api.views.get_adjustment_indexes", return_value=self.indexes)
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.masses = FakeUnitMasses()
+        self.engine = FakeTransportEngine()
+        for name, value in (
+            ("get_unit_masses", self.masses),
+            ("get_transport_adapter", self.engine),
+            ("get_transport_cache", None),
+        ):
+            patcher = patch(f"quotations.delivery_service.{name}", return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         project = Project.objects.create(code="PRJ", name="Projeto")
         self.budget = Budget.objects.create(

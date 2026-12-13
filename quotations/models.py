@@ -207,6 +207,15 @@ class BudgetQuotation(models.Model):
     notes = models.TextField(blank=True, default="")
     associated_at = models.DateTimeField(auto_now_add=True)
 
+    # Frete até a obra (UC-8b): destino e distância por tipo de via. Não
+    # são snapshot: mudam enquanto o orçamento não é finalizado. Sem km,
+    # vale a rota do material nos transportes do orçamento.
+    destination = models.CharField(max_length=200, blank=True, default="")
+    km_ln = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)])
+    km_rp = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)])
+    km_pv = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)])
+    km_fo = models.DecimalField(max_digits=12, decimal_places=3, default=0, validators=[MinValueValidator(0)])
+
     class Meta:
         db_table = "budget_quotations"
         constraints = [
@@ -327,6 +336,9 @@ class BudgetQuotation(models.Model):
 
             self.full_clean()
             super().save(*args, **kwargs)
+
+    def km(self) -> dict:
+        return {"LN": self.km_ln, "RP": self.km_rp, "PV": self.km_pv, "FO": self.km_fo}
 
     def __str__(self):
         return (

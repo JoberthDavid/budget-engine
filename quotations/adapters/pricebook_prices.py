@@ -2,7 +2,9 @@
 
 - preços SICRO de materiais: buscar-valores-monetarios;
 - índices de reajustamento: listar-indices-reajustamento e
-  buscar-valores-indices.
+  buscar-valores-indices;
+- massa por unidade e composições de transporte dos materiais (frete da
+  cotação posta na obra, UC-8b): buscar-massas-unitarias.
 
 Usa o token de serviço do budget-engine (MANIFOLD_API_TOKEN), como o
 cálculo e o NER.
@@ -17,11 +19,13 @@ from os import getenv
 import requests
 
 from quotations.domain.adjustment import AdjustmentIndexPort, IndexSeries
+from quotations.domain.delivery import MaterialTransport, TransportOption
 from quotations.domain.sicro import PricebookError, SicroPrice, SicroPricePort
 
 GATEWAY_PATH = "/api/integrations/pricebook-engine/buscar-valores-monetarios/"
 INDEX_SERIES_PATH = "/api/integrations/pricebook-engine/listar-indices-reajustamento/"
 INDEX_VALUES_PATH = "/api/integrations/pricebook-engine/buscar-valores-indices/"
+UNIT_MASS_PATH = "/api/integrations/pricebook-engine/buscar-massas-unitarias/"
 
 # Códigos por consulta (cabe na URL com folga).
 _BATCH = 50
@@ -163,3 +167,39 @@ class PricebookAdjustmentIndexAdapter(_PricebookReader, AdjustmentIndexPort):
             }
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta dos valores de índices fora do contrato do pricebook-engine.") from exc
+
+
+class PricebookUnitMassAdapter(_PricebookReader):
+    what = "as massas por unidade dos materiais"
+
+    def materials(self, codes, *, data_base: str) -> dict[str, MaterialTransport]:
+        """Massa por unidade e transportes de cada material no analítico da
+        data-base (ou no mais próximo que o tenha); quem não tem transporte
+        no SICRO não vem."""
+        found: dict[str, MaterialTransport] = {}
+        unique = sorted({code for code in codes if code})
+        for start in range(0, len(unique), _BATCH):
+            batch = unique[start:start + _BATCH]
+            rows = self._rows(UNIT_MASS_PATH, {"code__in": ",".join(batch), "data_base": data_base})
+            try:
+                for row in rows:
+                    transports = {
+                        str(option["via"]): TransportOption(
+                            via=str(option["via"]),
+                            code=str(option["code"]),
+                            description=option.get("description") or "",
+                            unit=option.get("unit") or "",
+                        )
+                        for option in row.get("transports") or []
+                    }
+                    found[str(row["code"])] = MaterialTransport(
+                        code=str(row["code"]),
+                        unit=row.get("unit") or "",
+                        mass_per_unit=Decimal(str(row["mass_per_unit"])),
+                        data_base=str(row["data_base"]),
+                        substituted=bool(row.get("substituted")),
+                        transports=transports,
+                    )
+            except _CONTRACT_ERRORS as exc:
+                raise PricebookError("Resposta das massas por unidade fora do contrato do pricebook-engine.") from exc
+        return found

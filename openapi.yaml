@@ -483,6 +483,9 @@ paths:
                   compare: {type: object, properties: {uf: {type: string}, data_base: {type: string, format: date}}}
                   sicro_error: {type: [string, 'null']}
                   adjustment_error: {type: [string, 'null']}
+                  transport_error:
+                    type: [string, 'null']
+                    description: Falha ao ler massas, rotas ou custos de transporte (UC-8b).
                   results:
                     type: array
                     items: {$ref: '#/components/schemas/BudgetQuotation'}
@@ -513,6 +516,36 @@ paths:
     parameters:
       - {name: budget_id, in: path, required: true, schema: {type: integer}}
       - {name: link_id, in: path, required: true, schema: {type: integer}}
+    patch:
+      summary: Frete da cotação até a obra (UC-8b)
+      operationId: updateBudgetQuotationFreight
+      description: >
+        Destino e distância por tipo de via. "km" traz a rota inteira (via
+        ausente vira 0); sem km, o frete usa a rota do material nos
+        transportes do orçamento. Responde a pesquisa de preços atualizada.
+        Orçamento finalizado responde 409. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                destination: {type: string}
+                km:
+                  type: object
+                  properties:
+                    LN: {type: string, example: "12.5"}
+                    RP: {type: string}
+                    PV: {type: string}
+                    FO: {type: string}
+      responses:
+        '200':
+          description: Pesquisa de preços, como no GET.
+        '400':
+          description: Via desconhecida ou km negativo.
+        '409':
+          description: Orçamento finalizado.
     delete:
       summary: Tira a cotação da pesquisa do orçamento
       operationId: deleteBudgetQuotation
