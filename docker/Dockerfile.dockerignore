@@ -1,0 +1,14 @@
+# Só para o build da VPS (docker/Dockerfile); o Railway não usa este arquivo.
+.git
+.github
+.env
+.env.*
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+db.sqlite3*
+staticfiles
+debug
