@@ -359,6 +359,89 @@ paths:
                 $ref: '#/components/schemas/BudgetTransportReport'
         '409':
           description: Orçamento finalizado, modo EMBEDDED ou relatório com issue CRITICAL.
+  /budgets/{budget_id}/asphalt-materials:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Materiais asfálticos, preço posto na obra por origem (UC-11)
+      operationId: getBudgetAsphaltMaterials
+      description: >
+        Por material SICRO com preço da ANP e por origem (refinaria ou
+        distribuidora): preço ANP (R$/t) do último mês até a data-base,
+        reajuste, ICMS "por dentro" da UF da origem e BDI escolhido sobre o
+        preço e o frete, frete pelas composições de transporte do SICRO e o
+        preço posto na obra; adotada = menor preço posto na obra entre as
+        origens com distância. messages lista o que falta. Escopo
+        budgets:budgets:read.
+      responses:
+        '200':
+          description: Tela dos materiais asfálticos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetAsphaltMaterials'
+    patch:
+      summary: BDI, série do reajuste e destino dos materiais asfálticos
+      operationId: patchBudgetAsphaltMaterials
+      description: budget_bdi_id é um vínculo BudgetBDI do orçamento; adjustment_index_id nulo = IGP-DI. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                budget_bdi_id: {type: integer, nullable: true}
+                adjustment_index_id: {type: integer, nullable: true}
+                destination: {type: string}
+      responses:
+        '200':
+          description: Tela atualizada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetAsphaltMaterials'
+        '400':
+          description: BDI de outro orçamento.
+        '409':
+          description: Orçamento finalizado.
+  /budgets/{budget_id}/asphalt-materials/routes:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    put:
+      summary: Grava os km de cada origem até a obra
+      operationId: putBudgetAsphaltRoutes
+      description: Rota sem distâncias é apagada. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [routes]
+              properties:
+                routes:
+                  type: array
+                  items:
+                    type: object
+                    required: [origin_id]
+                    properties:
+                      origin_id: {type: integer}
+                      km_ln: {type: string, format: decimal}
+                      km_rp: {type: string, format: decimal}
+                      km_pv: {type: string, format: decimal}
+                      km_fo: {type: string, format: decimal}
+      responses:
+        '200':
+          description: Tela atualizada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetAsphaltMaterials'
+        '400':
+          description: Origem não cadastrada.
+        '409':
+          description: Orçamento finalizado.
   /quotations:
     get:
       summary: Cotações de materiais
@@ -562,6 +645,80 @@ paths:
           description: Orçamento finalizado.
 components:
   schemas:
+    BudgetAsphaltMaterials:
+      type: object
+      properties:
+        budget_id: {type: integer}
+        budget_status: {type: string}
+        uf: {type: string}
+        monetary_base_date: {type: string, format: date}
+        target_month: {type: string, format: date}
+        config:
+          type: object
+          properties:
+            budget_bdi_id: {type: integer, nullable: true}
+            adjustment_index_id: {type: integer, nullable: true}
+            destination: {type: string}
+        bdi:
+          type: object
+          nullable: true
+          properties:
+            budget_bdi_id: {type: integer}
+            name: {type: string}
+            factor: {type: string, format: decimal, description: PV/CD}
+            percent: {type: string, format: decimal}
+        budget_bdis:
+          type: array
+          items: {type: object, properties: {id: {type: integer}, name: {type: string}}}
+        adjustment_index:
+          type: object
+          nullable: true
+          properties: {id: {type: integer}, name: {type: string}, label: {type: string}}
+        origins:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer}
+              name: {type: string}
+              municipality: {type: string}
+              uf: {type: string}
+              material_codes: {type: array, items: {type: string}}
+              km_ln: {type: string, format: decimal}
+              km_rp: {type: string, format: decimal}
+              km_pv: {type: string, format: decimal}
+              km_fo: {type: string, format: decimal}
+              total_km: {type: string, format: decimal}
+        materials:
+          type: array
+          items:
+            type: object
+            properties:
+              code: {type: string}
+              description: {type: string}
+              unit: {type: string}
+              adopted_origin_id: {type: integer, nullable: true}
+              adopted_price: {type: string, format: decimal, nullable: true}
+              origins:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    origin_id: {type: integer}
+                    icms: {type: string, format: decimal, nullable: true}
+                    anp_month: {type: string, format: date, nullable: true}
+                    anp_locality: {type: string, nullable: true}
+                    anp_price: {type: string, format: decimal, nullable: true}
+                    adjustment_factor: {type: string, format: decimal, nullable: true}
+                    adjusted_price: {type: string, format: decimal, nullable: true}
+                    price_with_taxes: {type: string, format: decimal, nullable: true}
+                    freight_lines: {type: array, items: {type: object}}
+                    freight: {type: string, format: decimal, nullable: true}
+                    freight_with_taxes: {type: string, format: decimal, nullable: true}
+                    delivered_price: {type: string, format: decimal, nullable: true}
+                    adopted: {type: boolean}
+                    error: {type: string, nullable: true}
+        messages: {type: array, items: {type: string}}
     BudgetTransportReport:
       type: object
       properties:

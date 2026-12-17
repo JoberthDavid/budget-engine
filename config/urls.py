@@ -2,7 +2,6 @@ from django.contrib import admin
 from django.urls import include, path
 
 from app.api.abc_views import budget_abc_compositions, budget_abc_inputs
-from app.api.schedule_views import budget_schedule
 from app.api.budget_views import (
     budget_bdi_detail,
     budget_bdis,
@@ -15,12 +14,14 @@ from app.api.budget_views import (
     service_compositions,
     service_detail,
 )
+from app.api.schedule_views import budget_schedule
 from app.api.views import calculate_budget, health
+from asphalt.api.views import budget_asphalt_materials, budget_asphalt_routes
 from bdi.api.views import (
     calculate_bdi_view,
     get_bdi,
-    list_bdis,
     list_bdi_methods,
+    list_bdis,
 )
 from ner.api.budget_ner import budget_ner
 from ner.api.views import create_ner_calculation
@@ -35,7 +36,6 @@ from transports.api.views import (
     budget_transport_services,
     budget_transports,
 )
-
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -90,6 +90,12 @@ urlpatterns = [
         "budgets/<int:budget_id>/transports/services",
         budget_transport_services,
         name="budget-transport-services",
+    ),
+    path("budgets/<int:budget_id>/asphalt-materials", budget_asphalt_materials, name="budget-asphalt-materials"),
+    path(
+        "budgets/<int:budget_id>/asphalt-materials/routes",
+        budget_asphalt_routes,
+        name="budget-asphalt-routes",
     ),
     path("occurrences/", include("occurrences.api.urls")),
     path("quotations", quotations, name="quotations"),

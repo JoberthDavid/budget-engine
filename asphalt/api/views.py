@@ -1,0 +1,237 @@
+"""UC-11: materiais asfálticos do orçamento.
+
+GET   budgets/<id>/asphalt-materials          preço posto na obra de cada
+                                              material SICRO com preço da
+                                              ANP, por origem, e a adotada
+PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "adjustment_index_id",
+                                               "destination"}
+PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
+      {"routes": [{"origin_id": 3, "km_ln": "0", "km_rp": "12",
+                   "km_pv": "180.5", "km_fo": "0"}]}
+      Rota sem distâncias é apagada.
+
+Por material e origem (asphalt/domain.py):
+
+    preço ANP (R$/t, UF da origem, último mês até a data-base) × reajuste
+      ÷ (1 − ICMS da UF da origem) × (1 + BDI)          = preço com tributos
+    Σ km × custo do transporte do SICRO (R$/t·km) × t por unidade
+      ÷ (1 − ICMS) × (1 + BDI)                          = frete com tributos
+    preço com tributos + frete com tributos             = posto na obra
+
+Adotada: a origem de menor preço posto na obra entre as que têm distância.
+As origens (refinarias e distribuidoras) são cadastradas no admin; o ICMS
+por UF, no admin do pricebook-engine. Todas as respostas devolvem a tela
+atualizada. Orçamento finalizado não muda (409).
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from rest_framework import serializers, status
+from rest_framework.decorators import (
+    api_view,
+    authentication_classes,
+    permission_classes,
+)
+from rest_framework.response import Response
+
+from app.api.budget_permissions import _MethodScope
+from app.models import Budget
+from asphalt.application import build_report, get_config
+from asphalt.domain import VIAS
+from asphalt.models import AsphaltOrigin, AsphaltOriginRoute
+from bdi.models import BudgetBDI
+from security.authentication import ManifoldJWTAuthentication
+
+FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
+KM_FIELDS = tuple(f"km_{via.lower()}" for via in VIAS)
+KM = {"max_digits": 12, "decimal_places": 3, "min_value": Decimal("0"), "required": False, "default": Decimal("0")}
+
+
+class HasBudgetAsphaltScope(_MethodScope):
+    method_scopes = {
+        "GET": "budgets:budgets:read",
+        "PATCH": "budgets:budgets:update",
+        "PUT": "budgets:budgets:update",
+    }
+
+
+class ConfigSerializer(serializers.Serializer):
+    budget_bdi_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    adjustment_index_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    destination = serializers.CharField(max_length=200, required=False, allow_blank=True)
+
+
+class RouteSerializer(serializers.Serializer):
+    origin_id = serializers.IntegerField(min_value=1)
+    km_ln = serializers.DecimalField(**KM)
+    km_rp = serializers.DecimalField(**KM)
+    km_pv = serializers.DecimalField(**KM)
+    km_fo = serializers.DecimalField(**KM)
+
+
+class RoutesSerializer(serializers.Serializer):
+    routes = RouteSerializer(many=True, allow_empty=False)
+
+
+def _text(value):
+    return None if value is None else str(value)
+
+
+def _date(value):
+    return None if value is None else value.isoformat()
+
+
+def _origin(origin) -> dict:
+    return {
+        "id": origin.id,
+        "name": origin.name,
+        "municipality": origin.municipality,
+        "uf": origin.uf,
+        "material_codes": list(origin.material_codes),
+        **{f"km_{via.lower()}": _text(origin.km.get(via) or Decimal(0)) for via in VIAS},
+        "total_km": _text(sum((origin.km.get(via) or Decimal(0)) for via in VIAS)),
+    }
+
+
+def _result(item) -> dict:
+    return {
+        "origin_id": item.origin.id,
+        "icms": _text(item.icms),
+        "anp_month": _date(item.anp_month),
+        "anp_locality": item.anp_locality,
+        "anp_price": _text(item.anp_price),
+        "adjustment_factor": _text(item.adjustment_factor),
+        "adjusted_price": _text(item.adjusted_price),
+        "price_with_taxes": _text(item.price_with_taxes),
+        "freight_lines": [
+            {
+                "via": line.via,
+                "km": _text(line.km),
+                "transport_code": line.transport_code,
+                "transport_description": line.transport_description,
+                "unit_cost": _text(line.unit_cost),
+                "cost": _text(line.cost),
+            }
+            for line in item.freight_lines
+        ],
+        "freight": _text(item.freight),
+        "freight_with_taxes": _text(item.freight_with_taxes),
+        "delivered_price": _text(item.delivered_price),
+        "adopted": item.adopted,
+        "error": item.error,
+    }
+
+
+def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
+    report = build_report(budget)
+    bdis = BudgetBDI.objects.filter(budget=budget).select_related("bdi").order_by("pk")
+    data = {
+        "budget_id": budget.pk,
+        "budget_status": budget.status,
+        "uf": budget.source_file_uf,
+        "monetary_base_date": _date(budget.monetary_base_date),
+        "target_month": _date(report.target),
+        "config": {
+            "budget_bdi_id": report.config.budget_bdi_id,
+            "adjustment_index_id": report.config.adjustment_index_id,
+            "destination": report.config.destination,
+        },
+        "bdi": None if report.bdi is None else {
+            "budget_bdi_id": report.bdi.budget_bdi_id,
+            "name": report.bdi.name,
+            "factor": _text(report.bdi.factor),
+            "percent": _text(report.bdi.percent),
+        },
+        "budget_bdis": [{"id": link.pk, "name": link.bdi.name} for link in bdis],
+        "adjustment_index": None if report.series is None else {
+            "id": report.series.id,
+            "name": report.series.name,
+            "label": report.series.label,
+        },
+        "origins": [_origin(origin) for origin in report.origins],
+        "materials": [
+            {
+                "code": material.material.code,
+                "description": material.material.description,
+                "unit": material.material.unit,
+                "adopted_origin_id": material.adopted.origin.id if material.adopted else None,
+                "adopted_price": _text(material.adopted.delivered_price) if material.adopted else None,
+                "origins": [_result(item) for item in material.origins],
+            }
+            for material in report.materials
+        ],
+        "messages": report.messages,
+    }
+    return Response(data, status=http_status)
+
+
+def _finalized(budget: Budget) -> Response | None:
+    if budget.status == Budget.Status.FINALIZED:
+        return Response({"detail": FINALIZED_DETAIL}, status=status.HTTP_409_CONFLICT)
+    return None
+
+
+@api_view(["GET", "PATCH"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetAsphaltScope])
+def budget_asphalt_materials(request, budget_id: int):
+    budget = get_object_or_404(Budget, pk=budget_id)
+    if request.method == "GET":
+        return _response(budget)
+
+    if (blocked := _finalized(budget)) is not None:
+        return blocked
+    serializer = ConfigSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    config = get_config(budget)
+    if "budget_bdi_id" in data:
+        link_id = data["budget_bdi_id"]
+        if link_id is not None and not BudgetBDI.objects.filter(pk=link_id, budget=budget).exists():
+            return Response(
+                {"budget_bdi_id": [f"O BDI {link_id} não está vinculado a este orçamento."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        config.budget_bdi_id = link_id
+    if "adjustment_index_id" in data:
+        config.adjustment_index_id = data["adjustment_index_id"]
+    if "destination" in data:
+        config.destination = data["destination"]
+    config.save()
+    return _response(budget)
+
+
+@api_view(["PUT"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetAsphaltScope])
+def budget_asphalt_routes(request, budget_id: int):
+    budget = get_object_or_404(Budget, pk=budget_id)
+    if (blocked := _finalized(budget)) is not None:
+        return blocked
+    serializer = RoutesSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    routes = serializer.validated_data["routes"]
+
+    ids = {route["origin_id"] for route in routes}
+    known = set(AsphaltOrigin.objects.filter(pk__in=ids).values_list("pk", flat=True))
+    unknown = sorted(ids - known)
+    if unknown:
+        return Response(
+            {"routes": [f"Origem não cadastrada: {', '.join(map(str, unknown))}."]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        for route in routes:
+            km = {name: route[name] for name in KM_FIELDS}
+            if not any(value > 0 for value in km.values()):
+                AsphaltOriginRoute.objects.filter(budget=budget, origin_id=route["origin_id"]).delete()
+                continue
+            AsphaltOriginRoute.objects.update_or_create(
+                budget=budget, origin_id=route["origin_id"], defaults=km
+            )
+    return _response(budget)

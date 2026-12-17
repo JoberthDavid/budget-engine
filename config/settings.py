@@ -58,6 +58,7 @@ INSTALLED_APPS = [
     "bdi.apps.BdiConfig",
     "ner.apps.NerConfig",
     "transports.apps.TransportsConfig",
+    "asphalt.apps.AsphaltConfig",
 ]
 
 MIDDLEWARE = [
