@@ -55,7 +55,7 @@ class TransportAPITests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(
             user=SimpleNamespace(is_authenticated=True, is_anonymous=False, username="user:test"),
-            token={"sub": "user:test", "scope": ["budgets:budgets:read", "budgets:budgets:update"]},
+            token={"sub": "user:test", "scope": ["budgets:budgets:read", "budgets:budgets:update"], "superuser": True},
         )
         project = Project.objects.create(code="PRJ", name="Projeto")
         self.budget = Budget.objects.create(

@@ -112,7 +112,7 @@ class ABCInputsFixture(TestCase):
     def authenticate(self, *scopes):
         self.client.force_authenticate(
             user=SimpleNamespace(is_authenticated=True, is_anonymous=False, username="user:test"),
-            token={"sub": "user:test", "scope": list(scopes)},
+            token={"sub": "user:test", "scope": list(scopes), "superuser": True},
         )
 
     def add(self, service, code, factor):

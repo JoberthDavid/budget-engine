@@ -13,6 +13,12 @@ class Project(models.Model):
         max_length=200,
     )
 
+    # Dono: usuário do manifold-api (id de user:<id> no JWT). Equipe
+    # opcional (id da equipe no manifold-api): os membros também veem.
+    owner_user_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    owner_email = models.CharField(max_length=254, blank=True, default="")
+    team_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+
     created_at = models.DateTimeField(
         auto_now_add=True,
     )
@@ -449,3 +455,39 @@ class CompositionInputsCache(models.Model):
             f"{self.composition_id} {self.reference_base_date:%m/%Y} "
             f"({self.source_file_uf}, monetária {self.monetary_base_date:%m/%Y})"
         )
+
+
+class BudgetComment(models.Model):
+    """Comentário de revisão num orçamento (grupo Revisor).
+
+    Pode apontar para um serviço ou uma composição do orçamento. O
+    orçamentista aceita ou recusa, com uma resposta opcional.
+    """
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Aberto"
+        ACCEPTED = "ACCEPTED", "Aceito"
+        REJECTED = "REJECTED", "Recusado"
+
+    budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="comments")
+    service = models.ForeignKey(
+        BudgetService, on_delete=models.SET_NULL, null=True, blank=True, related_name="comments"
+    )
+    budget_composition = models.ForeignKey(
+        BudgetComposition, on_delete=models.SET_NULL, null=True, blank=True, related_name="comments"
+    )
+    text = models.TextField()
+    author_user_id = models.PositiveIntegerField(null=True, blank=True)
+    author_email = models.CharField(max_length=254, blank=True, default="")
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.OPEN)
+    response = models.TextField(blank=True, default="")
+    resolved_by_email = models.CharField(max_length=254, blank=True, default="")
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "budget_comments"
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"Orçamento {self.budget_id}: {self.text[:40]}"

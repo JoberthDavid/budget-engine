@@ -1,4 +1,5 @@
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from rest_framework.test import APIClient
@@ -19,7 +20,12 @@ class _ApiClient:
             "app.api.views.get_calculate_budget",
             return_value=self.calculate_budget,
         ):
-            return APIClient().post(path, json, format="json")
+            client = APIClient()
+            client.force_authenticate(
+                user=SimpleNamespace(is_authenticated=True, is_anonymous=False, username="user:1"),
+                token={"sub": "user:1", "scope": ["budgets:calculate"], "superuser": True},
+            )
+            return client.post(path, json, format="json")
 
 
 def test_calculate_rejects_missing_required_fields():
@@ -548,3 +554,9 @@ def test_calculate_maps_bdi_and_returns_prices():
     assert composition["budget_bdi_id"] == "5"
     assert composition["bdi_percent"] == "11.0000"
     assert composition["unit_price"] == "111.00"
+
+
+def test_calculate_requires_authentication():
+    response = APIClient().post("/budgets/calculate", {}, format="json")
+
+    assert response.status_code in (401, 403)

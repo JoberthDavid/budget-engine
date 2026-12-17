@@ -62,6 +62,7 @@ from app.models import (
     Project,
 )
 from bdi.models import BudgetBDI
+from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
 
 
@@ -92,6 +93,13 @@ def _budget_detail_queryset():
     )
 
 
+def _check_team(who, team_id) -> None:
+    """Equipe só se o usuário participa dela (superusuário: qualquer uma)."""
+    if team_id is None or who.superuser or team_id in who.teams:
+        return
+    raise ValidationError({"team_id": ["Você não participa desta equipe."]})
+
+
 def _code_conflict():
     # Mesmo formato dos demais 400 (app.api.exceptions).
     raise ValidationError(
@@ -108,9 +116,11 @@ def _code_conflict():
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasProjectListScope])
 def projects(request):
+    who = principal(request)
     if request.method == "GET":
         queryset = (
             Project.objects
+            .filter(who.project_filter())
             .annotate(budget_count=Count("budgets"))
             .order_by("code")
         )
@@ -118,9 +128,10 @@ def projects(request):
 
     serializer = ProjectSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
+    _check_team(who, serializer.validated_data.get("team_id"))
 
     try:
-        project = serializer.save()
+        project = serializer.save(owner_user_id=who.user_id, owner_email=who.email)
     except IntegrityError:
         _code_conflict()
 
@@ -140,6 +151,11 @@ def project_detail(request, project_id):
         return Response(ProjectSerializer(project).data)
 
     if request.method == "DELETE":
+        if not principal(request).owns(project):
+            return Response(
+                {"detail": "Só o dono do projeto pode excluí-lo ou mudar a equipe."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if project.budgets.exists():
             return Response(
                 {"detail": "Projeto com orçamentos não pode ser excluído."},
@@ -149,12 +165,27 @@ def project_detail(request, project_id):
         project.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    who = principal(request)
+    changing_team = (
+        isinstance(request.data, dict)
+        and "team_id" in request.data
+        and request.data.get("team_id") != project.team_id
+    )
+    if changing_team:
+        if not who.owns(project):
+            return Response(
+                {"detail": "Só o dono do projeto pode excluí-lo ou mudar a equipe."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
     serializer = ProjectSerializer(
         project,
         data=request.data,
         partial=request.method == "PATCH",
     )
     serializer.is_valid(raise_exception=True)
+    if "team_id" in serializer.validated_data:
+        _check_team(who, serializer.validated_data["team_id"])
 
     try:
         project = serializer.save()

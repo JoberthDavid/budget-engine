@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
 from app.adapters.bdi_provider import DjangoBDIProvider
@@ -11,6 +11,9 @@ from app.api.serializers import (
     BudgetCalculationResponseSerializer,
 )
 from app.application.calculate_budget import CalculateBudget
+from security.access import check_budget
+from security.authentication import ManifoldJWTAuthentication
+from security.permissions import HasScope
 
 
 @lru_cache(maxsize=1)
@@ -33,8 +36,18 @@ def health(request):
     return Response({"status": "ok"})
 
 
+class HasCalculateScope(HasScope):
+    required_scope = "budgets:calculate"
+
+
 @api_view(["POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasCalculateScope])
 def calculate_budget(request):
+    # Orçamento gravado de outro usuário: 404, como nas demais rotas.
+    if isinstance(request.data, dict):
+        check_budget(request, request.data.get("budget_id"))
+
     request_serializer = BudgetCalculationRequestSerializer(
         data=request.data
     )

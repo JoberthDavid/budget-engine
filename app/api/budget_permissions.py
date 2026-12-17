@@ -1,16 +1,21 @@
+from security.access import check_access
 from security.permissions import HasScope
 
 
 class _MethodScope(HasScope):
-    """Escolhe o escopo exigido pelo método HTTP."""
+    """Escolhe o escopo exigido pelo método HTTP e confere se o usuário vê
+    o projeto apontado pela URL (security/access.py: 404 se não vê)."""
 
     method_scopes: dict[str, str] = {}
 
     def has_permission(self, request, view):
-        return self.has_required_scope(
+        allowed = self.has_required_scope(
             request,
             self.method_scopes.get(request.method),
         )
+        if allowed:
+            check_access(request, view)
+        return allowed
 
 
 class HasProjectListScope(_MethodScope):

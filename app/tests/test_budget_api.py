@@ -49,7 +49,7 @@ class BudgetApiTestCase(TestCase):
                 is_anonymous=False,
                 username="user:test",
             ),
-            token={"sub": "user:test", "scope": list(scopes)},
+            token={"sub": "user:test", "scope": list(scopes), "superuser": True},
         )
 
     def create_project(self, code="PRJ-001"):

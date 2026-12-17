@@ -23,6 +23,8 @@ class ProjectSerializer(serializers.ModelSerializer):
         max_length=200,
     )
     budget_count = serializers.SerializerMethodField()
+    # Equipe dona (id no manifold-api); null = só o dono vê.
+    team_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
 
     class Meta:
         model = Project
@@ -30,11 +32,14 @@ class ProjectSerializer(serializers.ModelSerializer):
             "id",
             "code",
             "description",
+            "team_id",
+            "owner_user_id",
+            "owner_email",
             "budget_count",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "created_at", "updated_at")
+        read_only_fields = ("id", "owner_user_id", "owner_email", "created_at", "updated_at")
 
     def get_budget_count(self, project) -> int:
         annotated = getattr(project, "budget_count", None)
