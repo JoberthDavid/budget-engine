@@ -254,6 +254,19 @@ class BudgetComposition(models.Model):
         decimal_places=6,
     )
 
+    # Composição de transporte importada pelos transportes do orçamento
+    # (UC-10, modo SERVICES): aponta a composição principal do mesmo
+    # serviço cujo material ela transporta. O fator é o momento por
+    # unidade do serviço (t·km); sai com a composição principal e é
+    # refeita a cada importação.
+    transport_parent = models.ForeignKey(
+        "self",
+        on_delete=models.CASCADE,
+        related_name="transport_compositions",
+        null=True,
+        blank=True,
+    )
+
     created_at = models.DateTimeField(
         auto_now_add=True,
     )

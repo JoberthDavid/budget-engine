@@ -264,7 +264,8 @@ paths:
       description: >
         Por serviço e item transportado: massa (t), rota, momento (t·km) e DMT;
         por material, a DMT ponderada pela massa; por transporte, o momento
-        total (quantidade dos serviços de transporte no modo SERVICES).
+        total; no modo SERVICES, as composições de transporte importadas em
+        cada serviço (transport_compositions).
         refresh=true recalcula os fatores. Escopo budgets:budgets:read.
       parameters:
         - {name: refresh, in: query, required: false, schema: {type: boolean}}
@@ -278,7 +279,7 @@ paths:
     patch:
       summary: Muda o modo de transporte do orçamento
       operationId: patchBudgetTransports
-      description: EMBEDDED apaga os serviços de transporte gerados. Escopo budgets:budgets:update.
+      description: EMBEDDED apaga as composições de transporte importadas (e os serviços de transporte antigos). Escopo budgets:budgets:update.
       requestBody:
         required: true
         content:
@@ -341,12 +342,17 @@ paths:
     parameters:
       - {name: budget_id, in: path, required: true, schema: {type: integer}}
     post:
-      summary: Gera ou atualiza os serviços de transporte (modo SERVICES)
+      summary: Importa as composições de transporte nos serviços (modo SERVICES)
       operationId: generateBudgetTransportServices
-      description: Quantidade = momento total (t·km) de cada composição de transporte. Escopo budgets:budgets:update.
+      description: >
+        Para cada composição principal com material transportado e rota com
+        distância, uma composição de transporte no mesmo serviço
+        (transport_parent = a principal), com fator = momento por unidade do
+        serviço (t·km) e o BDI da principal. Refaz a importação anterior.
+        Escopo budgets:budgets:update.
       responses:
         '200':
-          description: Relatório atualizado, com generated_services.
+          description: Relatório atualizado, com transport_compositions.
           content:
             application/json:
               schema:
@@ -593,7 +599,7 @@ components:
                     transports: {type: array, items: {type: object}}
         materials: {type: array, items: {type: object}}
         transports: {type: array, items: {type: object}}
-        generated_services: {type: array, items: {type: object}}
+        transport_compositions: {type: array, items: {type: object}}
         issues: {type: array, items: {type: object}}
     IndexRef:
       type: [object, 'null']

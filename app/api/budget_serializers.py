@@ -85,8 +85,9 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
             "reference_base_date",
             "factor",
             "budget_bdi_id",
+            "transport_parent_id",
         )
-        read_only_fields = ("id", "label")
+        read_only_fields = ("id", "label", "transport_parent_id")
 
     def validate(self, attrs):
         """Uma composição tem uma só data-base de referência no orçamento.

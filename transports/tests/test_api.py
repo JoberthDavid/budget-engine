@@ -151,7 +151,7 @@ class TransportAPITests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
-    def test_modo_servicos_gera_atualiza_e_remove_os_servicos_de_transporte(self):
+    def test_modo_servicos_importa_as_composicoes_de_transporte_no_servico(self):
         self.put_route(self.s1, km_ln="2", km_pv="30")
         self.assertEqual(self.client.post(self.url("/services")).status_code, 409)
 
@@ -159,23 +159,83 @@ class TransportAPITests(TestCase):
         response = self.client.post(self.url("/services"))
 
         self.assertEqual(response.status_code, 200, response.content)
-        generated = {s["code"]: s["quantity"] for s in response.json()["generated_services"]}
-        self.assertEqual(generated, {"T-LN": "300.000000", "T-PV": "4500.000000"})
-        service = BudgetService.objects.get(budget=self.budget, generated_transport_code="T-PV")
-        composition = service.compositions.get()
-        self.assertEqual((composition.composition_id, composition.factor, composition.budget_bdi_id),
-                         ("T-PV", Decimal("1"), self.link.pk))
-        # Os serviços gerados não entram no relatório.
+        parent = self.s1.compositions.get(composition_id="C1")
+        imported = {
+            item["composition_id"]: (item["service_id"], item["factor"], item["momentum"], item["parent_id"])
+            for item in response.json()["transport_compositions"]
+        }
+        # S1: 100 m³, C1 com fator 1, 1,5 t/m³; LN 2 km e PV 30 km.
+        self.assertEqual(imported, {
+            "T-LN": (self.s1.pk, "3.000000", "300.000000", parent.pk),
+            "T-PV": (self.s1.pk, "45.000000", "4500.000000", parent.pk),
+        })
+        rows = BudgetComposition.objects.filter(transport_parent=parent).order_by("composition_id")
+        self.assertEqual(
+            [(row.service_id, row.composition_id, row.budget_bdi_id, row.reference_base_date.isoformat())
+             for row in rows],
+            [(self.s1.pk, "T-LN", self.link.pk, "2023-07-01"), (self.s1.pk, "T-PV", self.link.pk, "2023-07-01")],
+        )
+        # Nenhum serviço novo; o relatório continua só com as composições principais.
+        self.assertEqual(BudgetService.objects.filter(budget=self.budget).count(), 2)
         self.assertEqual([s["code"] for s in response.json()["services"]], ["S1", "S2"])
 
+        # Nova importação refaz tudo pela rota atual.
         self.put_route(self.s1, km_ln="0", km_pv="10")
         self.client.post(self.url("/services"))
-        generated = BudgetService.objects.filter(budget=self.budget).exclude(generated_transport_code="")
-        self.assertEqual([(s.code, s.quantity) for s in generated], [("T-PV", Decimal("1500.000000"))])
-        self.assertEqual(generated[0].pk, service.pk)
+        rows = BudgetComposition.objects.filter(budget=self.budget, transport_parent__isnull=False)
+        self.assertEqual([(row.composition_id, row.factor) for row in rows], [("T-PV", Decimal("15.000000"))])
+
+        # Sem a composição principal, sai o transporte dela.
+        parent.delete()
+        self.assertFalse(BudgetComposition.objects.filter(budget=self.budget, transport_parent__isnull=False).exists())
+
+    def test_modo_composicoes_apaga_a_importacao_e_os_servicos_antigos(self):
+        self.put_route(self.s1, km_pv="30")
+        self.client.patch(self.url(), {"mode": "SERVICES"}, format="json")
+        self.client.post(self.url("/services"))
+        # Serviço de transporte do comportamento antigo.
+        legacy = BudgetService.objects.create(
+            budget=self.budget, code="T-PV", description="Transporte", unit="tkm",
+            quantity=Decimal("4500"), generated_transport_code="T-PV",
+        )
+        BudgetComposition.objects.create(
+            budget=self.budget, service=legacy, composition_id="T-PV",
+            reference_base_date="2023-07-01", factor=Decimal("1"),
+        )
 
         self.client.patch(self.url(), {"mode": "EMBEDDED"}, format="json")
+        self.assertFalse(BudgetComposition.objects.filter(transport_parent__isnull=False).exists())
         self.assertFalse(BudgetService.objects.exclude(generated_transport_code="").exists())
+
+    def test_composicao_de_transporte_entra_no_custo_do_servico(self):
+        self.put_route(self.s1, km_ln="2", km_pv="30")
+        BudgetTransportConfig.objects.create(budget=self.budget, mode="SERVICES")
+        self.client.post(self.url("/services"))
+        rows = BudgetComposition.objects.filter(service=self.s1).order_by("label")
+        request = BudgetCalculationRequest(
+            project_id=str(self.budget.project_id),
+            source_file_uf="DF",
+            methodology="SC",
+            type_system="ON",
+            monetary_base_date="2023-07-01",
+            budget_id=str(self.budget.pk),
+            services=(
+                ServiceItemInput(
+                    id=str(self.s1.pk), code="S1", description="S1", unit="m³", quantity=Decimal("100"),
+                    compositions=tuple(
+                        CompositionItemInput(row.composition_id, row.reference_base_date.isoformat(), row.factor)
+                        for row in rows
+                    ),
+                ),
+            ),
+        )
+        use_case = CalculateBudget(
+            self.engine,
+            transport_costs=EmbeddedTransportCosts(self.engine, self.engine, TransportFactorsCache()),
+        )
+        _, budget, _ = use_case.execute(request)
+        # C1: 100 × 10,00; T-LN: 300 t·km × 2,00; T-PV: 4500 t·km × 1,00.
+        self.assertEqual(budget.services[0].total_cost, Decimal("6100.00"))
 
     def test_orcamento_finalizado_nao_muda(self):
         Budget.objects.filter(pk=self.budget.pk).update(status=Budget.Status.FINALIZED)

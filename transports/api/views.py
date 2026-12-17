@@ -8,17 +8,21 @@ PUT   budgets/<id>/transports/routes    grava rotas por serviço e item:
                    "origin": "Areal Planalto", "destination": "Obra",
                    "km_ln": "2", "km_rp": "0", "km_pv": "35.5", "km_fo": "0"}]}
       Rota sem origem, destino e distâncias é apagada.
-POST  budgets/<id>/transports/services  gera ou atualiza os serviços de
-                                        transporte (só no modo SERVICES)
+POST  budgets/<id>/transports/services  importa as composições de
+                                        transporte nos serviços (só no
+                                        modo SERVICES)
 
 Os fatores de transporte vêm do composition-engine (t por unidade de cada
 composição, todos os níveis) e ficam em cache por composição e data-base.
 
 Modo EMBEDDED (padrão, como no SICRO): o custo do transporte entra no custo
 unitário das composições no cálculo do orçamento. Modo SERVICES: as
-composições ficam sem transporte e o orçamento recebe um serviço por
-composição de transporte, com quantidade = momento (t·km). Voltar para
-EMBEDDED apaga os serviços gerados.
+composições ficam sem transporte e cada serviço recebe as composições de
+transporte da sua composição principal (transport_parent), com fator =
+momento por unidade do serviço (t·km); quantidade do serviço × fator = o
+momento. A importação é refeita a cada POST. Voltar para EMBEDDED apaga as
+composições de transporte importadas (e os serviços de transporte do
+comportamento antigo, um serviço por transporte).
 
 Todas as respostas devolvem o relatório atualizado. Orçamento finalizado
 não muda (409).
@@ -40,12 +44,12 @@ from rest_framework.response import Response
 
 from app.api.abc_views import _decimals_as_strings
 from app.api.budget_permissions import _MethodScope
-from app.models import Budget, BudgetService
+from app.models import Budget, BudgetComposition, BudgetService
 from security.authentication import ManifoldJWTAuthentication
 from transports.application import (
     build_budget_report,
-    generate_transport_services,
-    remove_generated_services,
+    import_transport_compositions,
+    remove_transport_compositions,
     transport_mode,
 )
 from transports.domain.report import VIAS
@@ -125,8 +129,13 @@ def _report_response(budget: Budget, *, refresh: bool = False, http_status=statu
         refresh=refresh,
     )
     critical = any(issue.severity == "CRITICAL" for issue in issues)
-    generated = BudgetService.objects.filter(budget=budget).exclude(generated_transport_code="")
+    imported = (
+        BudgetComposition.objects.filter(budget=budget, transport_parent__isnull=False)
+        .select_related("service", "transport_parent")
+        .order_by("service__label", "label")
+    )
 
+    descriptions = {summary.transport_code: summary.transport_description for summary in report.transports}
     data = {
         "budget_id": budget.pk,
         "budget_status": budget.status,
@@ -196,16 +205,23 @@ def _report_response(budget: Budget, *, refresh: bool = False, http_status=statu
             }
             for summary in report.transports
         ],
-        "generated_services": [
+        "transport_compositions": [
             {
-                "service_id": service.pk,
-                "label": service.label,
-                "code": service.code,
-                "description": service.description,
-                "unit": service.unit,
-                "quantity": service.quantity,
+                "id": item.pk,
+                "service_id": item.service_id,
+                "service_label": item.service.label,
+                "service_code": item.service.code,
+                "label": item.label,
+                "composition_id": item.composition_id,
+                "transport_description": descriptions.get(item.composition_id, ""),
+                "reference_base_date": item.reference_base_date.isoformat(),
+                "factor": item.factor,
+                "momentum": (item.factor * item.service.quantity).quantize(Decimal("0.000001")),
+                "parent_id": item.transport_parent_id,
+                "parent_label": item.transport_parent.label,
+                "parent_composition_id": item.transport_parent.composition_id,
             }
-            for service in generated.order_by("label")
+            for item in imported
         ],
         "issues": [_issue(issue) for issue in issues],
     }
@@ -231,7 +247,7 @@ def budget_transports(request, budget_id):
         with transaction.atomic():
             BudgetTransportConfig.objects.update_or_create(budget=budget, defaults={"mode": mode})
             if mode == BudgetTransportConfig.Mode.EMBEDDED:
-                remove_generated_services(budget)
+                remove_transport_compositions(budget)
 
     refresh = (request.query_params.get("refresh") or "").lower() in ("1", "true")
     return _report_response(budget, refresh=refresh)[0]
@@ -288,7 +304,7 @@ def budget_transport_services(request, budget_id):
         return _finalized()
     if transport_mode(budget.pk) != BudgetTransportConfig.Mode.SERVICES:
         return Response(
-            {"detail": "Mude o modo de transporte para SERVICES antes de gerar os serviços."},
+            {"detail": "Mude o modo de transporte para SERVICES antes de importar as composições de transporte."},
             status=status.HTTP_409_CONFLICT,
         )
 
@@ -297,5 +313,5 @@ def budget_transport_services(request, budget_id):
         response.status_code = status.HTTP_409_CONFLICT
         return response
 
-    generate_transport_services(budget, report)
+    import_transport_compositions(budget, get_transport_factors(), get_transport_factors_cache())
     return _report_response(budget)[0]

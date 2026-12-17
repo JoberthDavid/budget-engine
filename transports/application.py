@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -15,15 +14,14 @@ from transports.domain.report import (
     Route,
     ServiceInput,
     TransportFactor,
-    TransportReport,
     build_report,
     embedded_unit_costs,
     priced_transports,
+    transport_compositions,
 )
 from transports.models import BudgetTransportConfig, ServiceTransportRoute
 
 MAX_WORKERS = 4
-QUANTITY = Decimal("0.000001")
 
 Key = tuple[str, str]
 
@@ -34,7 +32,8 @@ def transport_mode(budget_id) -> str:
 
 
 def stored_services(budget: Budget) -> list[ServiceInput]:
-    """Serviços do usuário (os de transporte gerados ficam de fora)."""
+    """Serviços do usuário com as composições principais (as de transporte
+    importadas e os serviços de transporte antigos ficam de fora)."""
     return [
         ServiceInput(
             id=service.pk,
@@ -48,8 +47,10 @@ def stored_services(budget: Budget) -> list[ServiceInput]:
                     composition_id=item.composition_id,
                     reference_base_date=item.reference_base_date.isoformat(),
                     factor=item.factor,
+                    id=item.pk,
                 )
                 for item in service.compositions.all()
+                if item.transport_parent_id is None
             ),
         )
         for service in budget.services.order_by("label").prefetch_related("compositions")
@@ -201,6 +202,9 @@ def embedded_transport_costs(
     if budget is None or transport_mode(budget.pk) != BudgetTransportConfig.Mode.EMBEDDED:
         return {}, []
 
+    # Serviços de transporte antigos (um serviço por transporte) não têm
+    # transporte embutido; composições de transporte importadas só existem
+    # no modo SERVICES.
     generated = {
         str(pk)
         for pk in BudgetService.objects.filter(budget=budget)
@@ -256,64 +260,59 @@ def embedded_transport_costs(
 
 
 @transaction.atomic
-def remove_generated_services(budget: Budget) -> int:
-    generated = BudgetService.objects.filter(budget=budget).exclude(generated_transport_code="")
-    count = generated.count()
-    BudgetComposition.objects.filter(service__in=generated).delete()
-    generated.delete()
+def remove_transport_compositions(budget: Budget) -> int:
+    """Apaga as composições de transporte importadas e os serviços de
+    transporte do comportamento antigo (um serviço por transporte)."""
+    imported = BudgetComposition.objects.filter(budget=budget, transport_parent__isnull=False)
+    count = imported.count()
+    imported.delete()
+
+    legacy = BudgetService.objects.filter(budget=budget).exclude(generated_transport_code="")
+    count += legacy.count()
+    BudgetComposition.objects.filter(service__in=legacy).delete()
+    legacy.delete()
     return count
 
 
 @transaction.atomic
-def generate_transport_services(budget: Budget, report: TransportReport) -> list[BudgetService]:
-    """Serviços de transporte do orçamento (modo SERVICES).
+def import_transport_compositions(budget: Budget, port, cache=None) -> tuple[list[BudgetComposition], list]:
+    """Composições de transporte no serviço da composição principal (modo
+    SERVICES).
 
-    Um serviço por composição de transporte, com quantidade = momento
-    (t·km) somado em todos os serviços. Os serviços gerados antes são
-    atualizados; os que não têm mais momento saem.
+    Para cada composição principal com material transportado e rota com
+    distância, uma composição por transporte do SICRO, no mesmo serviço,
+    com fator = momento por unidade do serviço (t·km) e o BDI da
+    principal. A importação anterior é refeita por inteiro.
     """
 
-    user_compositions = BudgetComposition.objects.filter(
-        budget=budget, service__generated_transport_code=""
-    )
-    bdis = Counter(
-        item.budget_bdi_id for item in user_compositions if item.budget_bdi_id
-    )
-    bdi_id = bdis.most_common(1)[0][0] if bdis else None
+    services = stored_services(budget)
+    routes = stored_routes(service.id for service in services)
+    factors, issues = load_factors(budget, services, port, cache)
+    if any(issue.severity == "CRITICAL" for issue in issues):
+        return [], issues
 
-    existing = {
-        service.generated_transport_code: service
-        for service in BudgetService.objects.filter(budget=budget).exclude(generated_transport_code="")
+    remove_transport_compositions(budget)
+    parents = {
+        item.pk: item
+        for item in BudgetComposition.objects.filter(budget=budget, transport_parent__isnull=True)
     }
-    kept: list[BudgetService] = []
 
-    for summary in report.transports:
-        quantity = summary.momentum.quantize(QUANTITY)
-        if quantity <= 0:
-            continue
-        service = existing.pop(summary.transport_code, None)
-        if service is None:
-            service = BudgetService(budget=budget, generated_transport_code=summary.transport_code)
-        service.code = summary.transport_code
-        service.description = summary.transport_description
-        service.unit = summary.transport_unit or "tkm"
-        service.quantity = quantity
-        service.save()
-
-        composition = service.compositions.first() or BudgetComposition(
-            budget=budget, service=service, budget_bdi_id=bdi_id
-        )
-        composition.composition_id = summary.transport_code
-        composition.reference_base_date = summary.reference_base_date
-        composition.factor = Decimal("1")
-        composition.save()
-        kept.append(service)
-
-    for service in existing.values():
-        service.compositions.all().delete()
-        service.delete()
-
-    return kept
+    created: list[BudgetComposition] = []
+    for service in services:
+        for item in transport_compositions(service, factors, routes):
+            parent = parents[item.parent_id]
+            composition = BudgetComposition(
+                budget=budget,
+                service_id=service.id,
+                budget_bdi_id=parent.budget_bdi_id,
+                composition_id=item.transport_code,
+                reference_base_date=item.reference_base_date,
+                factor=item.factor,
+                transport_parent=parent,
+            )
+            composition.save()
+            created.append(composition)
+    return created, issues
 
 
 class EmbeddedTransportCosts:

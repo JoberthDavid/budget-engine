@@ -46,6 +46,8 @@ class CompositionInput:
     composition_id: str
     reference_base_date: str
     factor: Decimal
+    # BudgetComposition gravada (None no pedido de cálculo).
+    id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -340,3 +342,59 @@ def priced_transports(
             if route is not None and route.distance(tf.via) > 0:
                 needed.add((tf.transport_code, composition.reference_base_date))
     return needed
+
+
+@dataclass(frozen=True)
+class TransportComposition:
+    """Composição de transporte de uma composição principal do serviço.
+
+    factor = momento por unidade do serviço (t·km): fator da composição no
+    serviço × t do material por unidade da composição × km da via na rota.
+    Quantidade do serviço × factor = momento do transporte no serviço.
+    """
+
+    parent_id: int | None
+    transport_code: str
+    transport_description: str
+    transport_unit: str
+    reference_base_date: str
+    factor: Decimal
+
+
+def transport_compositions(
+    service: ServiceInput,
+    factors: dict[tuple[str, str], list[TransportFactor]],
+    routes: dict[tuple[int, str], Route],
+) -> list[TransportComposition]:
+    """Composições de transporte a importar no serviço, uma por composição
+    principal e composição de transporte (vias e materiais da mesma
+    composição de transporte somados). Sem rota ou sem km, não entra."""
+
+    result: list[TransportComposition] = []
+    for composition in service.compositions:
+        key = (composition.composition_id, composition.reference_base_date)
+        totals: dict[str, list] = {}
+        for tf in factors.get(key, []):
+            route = routes.get((service.id, tf.item_code))
+            if route is None:
+                continue
+            km = route.distance(tf.via)
+            if km <= 0:
+                continue
+            entry = totals.setdefault(tf.transport_code, [tf.transport_description, tf.transport_unit, ZERO])
+            entry[2] += composition.factor * tf.factor * km
+        for code in sorted(totals):
+            description, unit, total = totals[code]
+            factor = total.quantize(MASS)
+            if factor > 0:
+                result.append(
+                    TransportComposition(
+                        parent_id=composition.id,
+                        transport_code=code,
+                        transport_description=description,
+                        transport_unit=unit,
+                        reference_base_date=composition.reference_base_date,
+                        factor=factor,
+                    )
+                )
+    return result
