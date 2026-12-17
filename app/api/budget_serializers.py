@@ -40,6 +40,10 @@ class ProjectSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "owner_user_id", "owner_email", "created_at", "updated_at")
+        # O código único por dono e por equipe é conferido na view
+        # (_check_code), que sabe o dono; o validador automático do DRF
+        # tornaria team_id obrigatório.
+        validators = []
 
     def get_budget_count(self, project) -> int:
         annotated = getattr(project, "budget_count", None)

@@ -100,11 +100,28 @@ def _check_team(who, team_id) -> None:
     raise ValidationError({"team_id": ["Você não participa desta equipe."]})
 
 
-def _code_conflict():
+def _code_conflict(message="Você já tem um projeto com este código."):
     # Mesmo formato dos demais 400 (app.api.exceptions).
-    raise ValidationError(
-        {"code": ["Já existe um projeto com este código."]}
+    raise ValidationError({"code": [message]})
+
+
+def _check_code(code, *, owner_user_id, team_id, exclude_pk=None) -> None:
+    """O código é único por dono e, se o projeto tem equipe, na equipe.
+
+    As restrições do banco (Project.Meta.constraints) garantem o mesmo;
+    aqui a mensagem diz qual das duas bateu."""
+    others = Project.objects.exclude(pk=exclude_pk).filter(code=code)
+    # Projetos sem dono (antigos ou criados por token sem usuário) contam
+    # como um mesmo dono: o banco não compara os nulos entre si.
+    same_owner = (
+        others.filter(owner_user_id=owner_user_id)
+        if owner_user_id is not None
+        else others.filter(owner_user_id__isnull=True)
     )
+    if same_owner.exists():
+        _code_conflict()
+    if team_id is not None and others.filter(team_id=team_id).exists():
+        _code_conflict("A equipe já tem um projeto com este código.")
 
 
 # ============================================================
@@ -129,6 +146,11 @@ def projects(request):
     serializer = ProjectSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     _check_team(who, serializer.validated_data.get("team_id"))
+    _check_code(
+        serializer.validated_data["code"],
+        owner_user_id=who.user_id,
+        team_id=serializer.validated_data.get("team_id"),
+    )
 
     try:
         project = serializer.save(owner_user_id=who.user_id, owner_email=who.email)
@@ -186,6 +208,12 @@ def project_detail(request, project_id):
     serializer.is_valid(raise_exception=True)
     if "team_id" in serializer.validated_data:
         _check_team(who, serializer.validated_data["team_id"])
+    _check_code(
+        serializer.validated_data.get("code", project.code),
+        owner_user_id=project.owner_user_id,
+        team_id=serializer.validated_data.get("team_id", project.team_id),
+        exclude_pk=project.pk,
+    )
 
     try:
         project = serializer.save()

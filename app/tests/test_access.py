@@ -147,3 +147,41 @@ class CommentTests(TestCase):
         outsider = client_for(8, scopes=["budgets:budgets:read", "budgets:comments:create"])
         self.assertEqual(outsider.post(self.url, {"text": "x"}, format="json").status_code, 404)
         self.assertEqual(BudgetComment.objects.count(), 0)
+
+
+class ProjectCodeTests(TestCase):
+    """O código do projeto é único por dono e por equipe, não no sistema todo."""
+
+    def setUp(self):
+        Project.objects.create(code="BR-020", name="Do Bruno", owner_user_id=2, team_id=7)
+        self.ana = client_for(1, teams=[5])
+
+    def _create(self, client, code, team_id=None):
+        return client.post("/projects", {"code": code, "description": "X", "team_id": team_id}, format="json")
+
+    def test_outro_usuario_pode_usar_o_mesmo_codigo(self):
+        self.assertEqual(self._create(self.ana, "BR-020").status_code, 201)
+
+    def test_o_mesmo_dono_nao_repete_o_codigo(self):
+        self.assertEqual(self._create(self.ana, "P1").status_code, 201)
+        response = self._create(self.ana, "P1")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Você já tem um projeto com este código.", str(response.json()))
+
+    def test_a_equipe_nao_repete_o_codigo(self):
+        carla = client_for(3, teams=[7])
+        response = self._create(carla, "BR-020", team_id=7)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("A equipe já tem um projeto com este código.", str(response.json()))
+        self.assertEqual(self._create(carla, "BR-020").status_code, 201)
+
+    def test_mover_para_equipe_que_ja_tem_o_codigo(self):
+        carla = client_for(3, teams=[7])
+        created = self._create(carla, "BR-020").json()
+        response = carla.patch(f"/projects/{created['id']}", {"team_id": 7}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_editar_sem_mudar_o_codigo(self):
+        created = self._create(self.ana, "P1", team_id=5).json()
+        response = self.ana.patch(f"/projects/{created['id']}", {"description": "Novo"}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)

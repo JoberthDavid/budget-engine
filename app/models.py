@@ -3,9 +3,10 @@ from django.db import models
 
 
 class Project(models.Model):
+    # Único por dono e, quando o projeto tem equipe, também na equipe (ver
+    # Meta.constraints). Dois usuários sem relação podem usar o mesmo código.
     code = models.CharField(
         max_length=50,
-        unique=True,
     )
 
     # Descrição do projeto (exposta como "description" na API).
@@ -29,6 +30,17 @@ class Project(models.Model):
 
     class Meta:
         db_table = "projects"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["owner_user_id", "code"],
+                name="project_code_unique_per_owner",
+            ),
+            models.UniqueConstraint(
+                fields=["team_id", "code"],
+                condition=models.Q(team_id__isnull=False),
+                name="project_code_unique_per_team",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.code} - {self.name}"
