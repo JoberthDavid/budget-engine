@@ -19,8 +19,8 @@ Por material e origem (asphalt/domain.py):
     preço com tributos + frete com tributos             = posto na obra
 
 Adotada: a origem de menor preço posto na obra entre as que têm distância.
-As origens (refinarias e distribuidoras) são cadastradas no admin; o ICMS
-por UF, no admin do pricebook-engine. Todas as respostas devolvem a tela
+As origens (refinarias e distribuidoras) e o ICMS por UF são cadastrados no
+admin do pricebook-engine; as rotas guardam o id da origem de lá. Todas as respostas devolvem a tela
 atualizada. Orçamento finalizado não muda (409).
 """
 
@@ -40,10 +40,12 @@ from rest_framework.response import Response
 
 from app.api.budget_permissions import _MethodScope
 from app.models import Budget
+from asphalt import application
 from asphalt.application import build_report, get_config
 from asphalt.domain import VIAS
-from asphalt.models import AsphaltOrigin, AsphaltOriginRoute
+from asphalt.models import AsphaltOriginRoute
 from bdi.models import BudgetBDI
+from quotations.domain.sicro import PricebookError
 from security.authentication import ManifoldJWTAuthentication
 
 FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
@@ -216,14 +218,19 @@ def budget_asphalt_routes(request, budget_id: int):
     serializer.is_valid(raise_exception=True)
     routes = serializer.validated_data["routes"]
 
-    ids = {route["origin_id"] for route in routes}
-    known = set(AsphaltOrigin.objects.filter(pk__in=ids).values_list("pk", flat=True))
-    unknown = sorted(ids - known)
-    if unknown:
-        return Response(
-            {"routes": [f"Origem não cadastrada: {', '.join(map(str, unknown))}."]},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
+    # Apagar (sem km) vale também para origem que saiu do pricebook-engine.
+    ids = {route["origin_id"] for route in routes if any(route[name] > 0 for name in KM_FIELDS)}
+    if ids:
+        try:
+            known = {origin.id for origin in application.get_asphalt_prices().origins()}
+        except PricebookError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        unknown = sorted(ids - known)
+        if unknown:
+            return Response(
+                {"routes": [f"Origem não cadastrada no pricebook-engine: {', '.join(map(str, unknown))}."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     with transaction.atomic():
         for route in routes:

@@ -411,7 +411,7 @@ paths:
     put:
       summary: Grava os km de cada origem até a obra
       operationId: putBudgetAsphaltRoutes
-      description: Rota sem distâncias é apagada. Escopo budgets:budgets:update.
+      description: origin_id é o id da origem no pricebook-engine (/origens-asfalticas/). Rota sem distâncias é apagada. Escopo budgets:budgets:update.
       requestBody:
         required: true
         content:
@@ -439,7 +439,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/BudgetAsphaltMaterials'
         '400':
-          description: Origem não cadastrada.
+          description: Origem não cadastrada no pricebook-engine.
+        '502':
+          description: O pricebook-engine não respondeu ao conferir as origens.
         '409':
           description: Orçamento finalizado.
   /quotations:

@@ -4,7 +4,6 @@ from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 
 from asphalt.domain import (
@@ -12,11 +11,12 @@ from asphalt.domain import (
     Material,
     MaterialFreight,
     Origin,
+    OriginRecord,
     Transport,
     adopt,
     origin_result,
 )
-from asphalt.models import AsphaltBudgetConfig, AsphaltOrigin, AsphaltOriginRoute
+from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from bdi.models import BDI, BDIMethod, BDIQuota, BudgetBDI
 from quotations.domain.delivery import MaterialTransport, TransportOption
 from quotations.domain.sicro import PricebookError
@@ -100,8 +100,14 @@ class AsphaltDomainTests(SimpleTestCase):
         self.assertFalse(origin(codes=("M1946",)).supplies("M0104"))
 
 
+REFINERY = OriginRecord(1, "REGAP", "Betim", "MG", (), True)
+DISTRIBUTOR = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M0104", "M1946"), True)
+INACTIVE = OriginRecord(3, "Inativa", "Paulínia", "SP", (), False)
+
+
 class FakeAsphalt:
     def __init__(self):
+        self.origins_table = [REFINERY, DISTRIBUTOR, INACTIVE]
         self.materials_table = [CAP, EMULSION]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
         self.prices_table = {
@@ -114,9 +120,12 @@ class FakeAsphalt:
         self.error = None
         self.price_calls = []
 
-    def materials(self):
+    def origins(self):
         if self.error:
             raise PricebookError(self.error)
+        return list(self.origins_table)
+
+    def materials(self):
         return list(self.materials_table)
 
     def icms(self):
@@ -156,11 +165,7 @@ class AsphaltAPITests(QuotationAPITestBase):
                                 variable="L", base="CD")
         self.link = BudgetBDI.objects.create(budget=self.budget, bdi=bdi)
 
-        self.refinery = AsphaltOrigin.objects.create(name="REGAP", municipality="Betim", uf="MG")
-        self.distributor = AsphaltOrigin.objects.create(
-            name="Distribuidora", municipality="Senador Canedo", uf="GO", material_codes=["M0104", "M1946"]
-        )
-        AsphaltOrigin.objects.create(name="Inativa", municipality="Paulínia", uf="SP", active=False)
+        self.refinery, self.distributor = REFINERY, DISTRIBUTOR
 
     def url(self, suffix=""):
         return f"/budgets/{self.budget.pk}/asphalt-materials{suffix}"
@@ -169,8 +174,8 @@ class AsphaltAPITests(QuotationAPITestBase):
         response = self.client.patch(self.url(), {"budget_bdi_id": self.link.pk}, format="json")
         self.assertEqual(response.status_code, 200, response.content)
         response = self.client.put(self.url("/routes"), {"routes": [
-            {"origin_id": self.refinery.pk, "km_pv": "500"},
-            {"origin_id": self.distributor.pk, "km_pv": "30"},
+            {"origin_id": self.refinery.id, "km_pv": "500"},
+            {"origin_id": self.distributor.id, "km_pv": "30"},
         ]}, format="json")
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()
@@ -195,7 +200,7 @@ class AsphaltAPITests(QuotationAPITestBase):
 
         cap, emulsion = body["materials"]
         by_origin = {item["origin_id"]: item for item in cap["origins"]}
-        refinery = by_origin[self.refinery.pk]
+        refinery = by_origin[self.refinery.id]
         self.assertEqual(refinery["anp_month"], "2023-05-01")
         self.assertEqual(refinery["adjustment_factor"], "1.250000")
         self.assertEqual(refinery["adjusted_price"], "3750.0000")
@@ -205,34 +210,32 @@ class AsphaltAPITests(QuotationAPITestBase):
         self.assertEqual(refinery["freight_with_taxes"], "701.2195")
         self.assertEqual(refinery["delivered_price"], "5960.3658")
 
-        distributor = by_origin[self.distributor.pk]
+        distributor = by_origin[self.distributor.id]
         self.assertEqual(distributor["delivered_price"], "4475.3012")
         self.assertTrue(distributor["adopted"])
-        self.assertEqual(cap["adopted_origin_id"], self.distributor.pk)
+        self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
         self.assertEqual(cap["adopted_price"], "4475.3012")
 
         # A refinaria não tem preço da emulsão em MG.
-        emulsion_refinery = next(i for i in emulsion["origins"] if i["origin_id"] == self.refinery.pk)
+        emulsion_refinery = next(i for i in emulsion["origins"] if i["origin_id"] == self.refinery.id)
         self.assertIn("ANP não tem preço", emulsion_refinery["error"])
-        self.assertEqual(emulsion["adopted_origin_id"], self.distributor.pk)
+        self.assertEqual(emulsion["adopted_origin_id"], self.distributor.id)
 
     def test_origem_restrita_aos_materiais_listados(self):
-        self.distributor.material_codes = ["M1946"]
-        self.distributor.save()
+        self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M1946",), True)
         body = self.configure()
         cap = body["materials"][0]
-        self.assertEqual([item["origin_id"] for item in cap["origins"]], [self.refinery.pk])
-        self.assertEqual(cap["adopted_origin_id"], self.refinery.pk)
+        self.assertEqual([item["origin_id"] for item in cap["origins"]], [self.refinery.id])
+        self.assertEqual(cap["adopted_origin_id"], self.refinery.id)
 
     def test_rota_sem_km_e_apagada_e_origem_inativa_com_km_aparece(self):
         self.configure()
-        inactive = AsphaltOrigin.objects.get(name="Inativa")
         response = self.client.put(self.url("/routes"), {"routes": [
-            {"origin_id": self.refinery.pk},
-            {"origin_id": inactive.pk, "km_pv": "900"},
+            {"origin_id": self.refinery.id},
+            {"origin_id": INACTIVE.id, "km_pv": "900"},
         ]}, format="json")
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertFalse(AsphaltOriginRoute.objects.filter(origin=self.refinery).exists())
+        self.assertFalse(AsphaltOriginRoute.objects.filter(origin_id=self.refinery.id).exists())
         body = response.json()
         self.assertIn("Inativa", [item["name"] for item in body["origins"]])
         self.assertTrue(any("SP" in message for message in body["messages"]))
@@ -266,15 +269,32 @@ class AsphaltAPITests(QuotationAPITestBase):
         self.assertEqual(self.client.get(self.url()).status_code, 200)
         self.assertEqual(self.client.patch(self.url(), {"destination": "x"}, format="json").status_code, 403)
 
-    def test_codigos_da_origem_normalizados(self):
-        item = AsphaltOrigin(name="X", municipality="Y", uf="GO", material_codes=[" m0104 ", "M0104", ""])
-        item.full_clean()
-        self.assertEqual(item.material_codes, ["M0104"])
-        with self.assertRaises(ValidationError):
-            AsphaltOrigin(name="X", municipality="Y", uf="GO", material_codes="M0104").full_clean()
+    def test_origem_que_saiu_do_pricebook(self):
+        self.configure()
+        self.asphalt.origins_table = [DISTRIBUTOR]
+        body = self.client.get(self.url()).json()
+        self.assertEqual([item["id"] for item in body["origins"]], [DISTRIBUTOR.id])
+        self.assertTrue(any("não existem mais" in message for message in body["messages"]))
+        # Apagar a distância dela não consulta as origens.
+        self.asphalt.error = "fora do ar"
+        response = self.client.put(self.url("/routes"), {"routes": [{"origin_id": REFINERY.id}]}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(AsphaltOriginRoute.objects.filter(origin_id=REFINERY.id).exists())
+        response = self.client.put(self.url("/routes"), {"routes": [{"origin_id": 2, "km_pv": "5"}]}, format="json")
+        self.assertEqual(response.status_code, 502)
 
 
 class AdapterTests(SimpleTestCase):
+    def test_origens_do_pricebook(self):
+        from asphalt.adapters import ORIGINS_PATH, PricebookAsphaltAdapter
+
+        adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
+        rows = [{"id": 5, "name": "REGAP", "municipality": "Betim", "uf": "mg",
+                 "material_codes": ["m0104"], "active": False, "notes": ""}]
+        with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows) as reader:
+            self.assertEqual(adapter.origins(), [OriginRecord(5, "REGAP", "Betim", "MG", ("M0104",), False)])
+        self.assertEqual(reader.call_args.args[0], ORIGINS_PATH)
+
     def test_ultimo_preco_da_uf_e_regiao_quando_falta(self):
         from asphalt.adapters import PricebookAsphaltAdapter, months_back
 

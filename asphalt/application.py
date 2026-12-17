@@ -1,6 +1,7 @@
 """Materiais asfálticos do orçamento (UC-11), com os serviços externos.
 
-- materiais, preços da ANP (R$/t) e ICMS por UF: pricebook-engine;
+- origens (refinarias e distribuidoras), materiais, preços da ANP (R$/t)
+  e ICMS por UF: pricebook-engine;
 - reajuste do mês do preço da ANP até a data-base: série do orçamento
   (IGP-DI quando não escolhida), como nas cotações (UC-8);
 - BDI: o vínculo BudgetBDI escolhido, calculado pelas parcelas;
@@ -22,11 +23,12 @@ from asphalt.domain import (
     MaterialFreight,
     MaterialResult,
     Origin,
+    OriginRecord,
     Transport,
     adopt,
     origin_result,
 )
-from asphalt.models import AsphaltBudgetConfig, AsphaltOrigin, AsphaltOriginRoute
+from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from quotations.domain.adjustment import (
     IndexSeries,
     adjust,
@@ -79,22 +81,30 @@ def get_config(budget: Budget) -> AsphaltBudgetConfig:
     return config
 
 
-def budget_origins(budget: Budget) -> list[Origin]:
-    """Origens ativas, e as inativas que já têm km neste orçamento."""
+def budget_origins(budget: Budget, records: list[OriginRecord], messages: list[str]) -> list[Origin]:
+    """Origens ativas do pricebook-engine, e as inativas que já têm km neste orçamento."""
     routes = {route.origin_id: route for route in AsphaltOriginRoute.objects.filter(budget=budget)}
-    origins = AsphaltOrigin.objects.filter(active=True) | AsphaltOrigin.objects.filter(pk__in=routes)
     result = []
-    for origin in origins.distinct().order_by("uf", "municipality", "name"):
-        route = routes.get(origin.pk)
+    for record in sorted(records, key=lambda item: (item.uf, item.municipality, item.name)):
+        route = routes.get(record.id)
+        if not record.active and route is None:
+            continue
         result.append(
             Origin(
-                id=origin.pk,
-                name=origin.name,
-                municipality=origin.municipality,
-                uf=origin.uf,
-                material_codes=tuple(str(code).strip().upper() for code in origin.material_codes or []),
+                id=record.id,
+                name=record.name,
+                municipality=record.municipality,
+                uf=record.uf,
+                material_codes=record.material_codes,
                 km=route.km() if route else {via: Decimal(0) for via in VIAS},
             )
+        )
+    known = {record.id for record in records}
+    missing = sorted(set(routes) - known)
+    if missing:
+        messages.append(
+            "Distâncias gravadas para origens que não existem mais no pricebook-engine: "
+            + ", ".join(map(str, missing)) + "."
         )
     return result
 
@@ -171,20 +181,24 @@ def build_report(budget: Budget) -> AsphaltReport:
     config = get_config(budget)
     target = first_of_month(budget.monetary_base_date)
     messages: list[str] = []
-    origins = budget_origins(budget)
     report = AsphaltReport(
-        budget=budget, config=config, target=target, origins=origins,
+        budget=budget, config=config, target=target, origins=[],
         materials=[], bdi=_bdi(budget, config, messages), series=None, messages=messages,
     )
 
     port = get_asphalt_prices()
     try:
+        origins = budget_origins(budget, port.origins(), messages)
         materials = port.materials()
     except PricebookError as exc:
         messages.append(str(exc))
         return report
+    report.origins = origins
     if not origins:
-        messages.append("Cadastre as refinarias e distribuidoras no admin (Origens de materiais asfálticos).")
+        messages.append(
+            "Cadastre as refinarias e distribuidoras no admin do pricebook-engine "
+            "(Origens: refinarias e distribuidoras)."
+        )
 
     try:
         icms = port.icms()

@@ -1,8 +1,8 @@
 """Leituras do pricebook-engine para os materiais asfálticos (UC-11).
 
 Pelo manifold-api, com o token de serviço do budget-engine (as mesmas
-variáveis das cotações): materiais SICRO com preço da ANP, preços ANP na
-unidade do SICRO e alíquotas de ICMS por UF.
+variáveis das cotações): refinarias e distribuidoras, materiais SICRO com
+preço da ANP, preços ANP na unidade do SICRO e alíquotas de ICMS por UF.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from asphalt.domain import AnpPrice, Material
+from asphalt.domain import AnpPrice, Material, OriginRecord
 from quotations.adapters.pricebook_prices import _CONTRACT_ERRORS, _PricebookReader
 from quotations.domain.sicro import PricebookError
 
@@ -18,6 +18,7 @@ PREFIX = "/api/integrations/pricebook-engine"
 MATERIALS_PATH = f"{PREFIX}/buscar-materiais-asfalticos-sicro/"
 PRICES_PATH = f"{PREFIX}/buscar-precos-asfalticos-sicro/"
 ICMS_PATH = f"{PREFIX}/buscar-aliquotas-icms/"
+ORIGINS_PATH = f"{PREFIX}/buscar-origens-asfalticas/"
 
 # Meses para trás a procurar o último preço publicado.
 LOOKBACK_MONTHS = 24
@@ -38,6 +39,24 @@ def months_back(target: date, months: int) -> date:
 
 class PricebookAsphaltAdapter(_PricebookReader):
     what = "os preços dos materiais asfálticos"
+
+    def origins(self) -> list[OriginRecord]:
+        """Todas as origens, ativas ou não (o orçamento mostra as inativas que já têm km)."""
+        rows = self._rows(ORIGINS_PATH, {})
+        try:
+            return [
+                OriginRecord(
+                    id=int(row["id"]),
+                    name=row["name"],
+                    municipality=row.get("municipality") or "",
+                    uf=str(row["uf"]).upper(),
+                    material_codes=tuple(str(code).upper() for code in row.get("material_codes") or []),
+                    active=bool(row.get("active", True)),
+                )
+                for row in rows
+            ]
+        except _CONTRACT_ERRORS as exc:
+            raise PricebookError("Resposta das origens de materiais asfálticos fora do contrato do pricebook-engine.") from exc
 
     def materials(self) -> list[Material]:
         rows = self._rows(MATERIALS_PATH, {"limit": "500"})

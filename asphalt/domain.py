@@ -40,6 +40,19 @@ class Material:
 
 
 @dataclass(frozen=True)
+class OriginRecord:
+    """Refinaria ou distribuidora cadastrada no pricebook-engine."""
+
+    id: int
+    name: str
+    municipality: str
+    uf: str
+    # Códigos SICRO que a origem fornece; vazio = todos.
+    material_codes: tuple[str, ...]
+    active: bool
+
+
+@dataclass(frozen=True)
 class Origin:
     id: int
     name: str
