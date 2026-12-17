@@ -1,9 +1,53 @@
 from django.db import transaction
 
 from occurrences.models import (
+    Material,
     SupplierLocationMaterial,
     SupplierLocationMaterialNature,
 )
+from quotations.adapters.pricebook_prices import PricebookMaterialPriceAdapter
+
+
+class UnknownMaterialCodes(Exception):
+    """Códigos que o SICRO não conhece (vira erro 400 no campo)."""
+
+    def __init__(self, codes):
+        super().__init__(", ".join(codes))
+        self.codes = codes
+
+
+def get_sicro_prices():
+    """Porta dos preços SICRO (trocada nos testes)."""
+    return PricebookMaterialPriceAdapter()
+
+
+def materials_from_codes(codes):
+    """
+    Material de cada código SICRO, com a descrição e a unidade do
+    pricebook-engine (mesma regra da cotação). Devolve os ids na ordem
+    dos códigos; código desconhecido levanta UnknownMaterialCodes e falha
+    do pricebook levanta PricebookError.
+    """
+    port = get_sicro_prices()
+    ids = []
+    unknown = []
+    for code in codes:
+        sicro = port.latest(code)
+        if sicro is None:
+            unknown.append(code)
+            continue
+        material, _ = Material.objects.update_or_create(
+            code=code,
+            defaults={
+                "description": sicro.description or code,
+                "unit": sicro.unit,
+                "active": True,
+            },
+        )
+        ids.append(material.pk)
+    if unknown:
+        raise UnknownMaterialCodes(unknown)
+    return ids
 
 
 @transaction.atomic
@@ -23,6 +67,12 @@ def save_supplier_location(serializer, *, replace=False):
 
     nature_ids = validated_data.pop("nature_ids", None)
     material_ids = validated_data.pop("material_ids", None)
+    material_codes = validated_data.pop("material_codes", None)
+
+    if material_codes is not None:
+        # Materiais escolhidos pelo código SICRO somam-se aos por id.
+        from_codes = materials_from_codes(material_codes)
+        material_ids = list(dict.fromkeys([*(material_ids or []), *from_codes]))
 
     location = serializer.save()
 

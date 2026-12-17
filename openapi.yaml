@@ -304,7 +304,11 @@ paths:
     put:
       summary: Grava rotas por serviço e item transportado
       operationId: putBudgetTransportRoutes
-      description: Rota sem origem, destino e distâncias é apagada. Escopo budgets:budgets:update.
+      description: >-
+        Rota sem origem, local, destino e distâncias é apagada. Com
+        supplier_location_id (local de fornecimento ativo, UC15) e sem texto
+        de origem, a origem passa a ser "nome — município/UF".
+        Escopo budgets:budgets:update.
       requestBody:
         required: true
         content:
@@ -322,6 +326,7 @@ paths:
                       service_id: {type: integer}
                       item_code: {type: string}
                       origin: {type: string}
+                      supplier_location_id: {type: integer, nullable: true}
                       destination: {type: string}
                       km_ln: {type: string, format: decimal}
                       km_rp: {type: string, format: decimal}
@@ -335,7 +340,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/BudgetTransportReport'
         '400':
-          description: Serviço de outro orçamento ou de transporte gerado.
+          description: Serviço de outro orçamento ou de transporte gerado, ou local de fornecimento inexistente ou inativo.
         '409':
           description: Orçamento finalizado.
   /budgets/{budget_id}/transports/services:

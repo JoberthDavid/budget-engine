@@ -91,6 +91,7 @@ def stored_routes(service_ids) -> dict[tuple[int, str], Route]:
         (route.service_id, route.item_code): Route(
             origin=route.origin,
             destination=route.destination,
+            supplier_location_id=route.supplier_location_id,
             km={via: route.km(via) for via in ("LN", "RP", "PV", "FO")},
         )
         for route in ServiceTransportRoute.objects.filter(service_id__in=list(service_ids))

@@ -18,12 +18,17 @@ from occurrences.api.serializers import (
     SupplierLocationSerializer,
     SupplierSerializer,
 )
-from occurrences.api.services import save_supplier_location
+from occurrences.api.services import (
+    UnknownMaterialCodes,
+    save_supplier_location,
+)
+from quotations.domain.sicro import PricebookError
 from occurrences.validators import normalize_state
 from security.authentication import ManifoldJWTAuthentication
 
 from django.db.models import Prefetch
 from occurrences.models import (
+    MaterialNature,
     Supplier,
     SupplierLocation,
     SupplierLocationMaterial,
@@ -310,11 +315,9 @@ def list_locations(request):
     )
     serializer.is_valid(raise_exception=True)
 
-    location = save_supplier_location(serializer)
-
-    return Response(
-        SupplierLocationSerializer(location).data,
-        status=status.HTTP_201_CREATED,
+    return save_location_response(
+        serializer,
+        http_status=status.HTTP_201_CREATED,
     )
 
 
@@ -360,16 +363,53 @@ def location_detail(request, location_id):
 
         serializer.is_valid(raise_exception=True)
 
-        location = save_supplier_location(
+        return save_location_response(
             serializer,
             replace=request.method == "PUT",
-        )
-
-        return Response(
-            SupplierLocationSerializer(location).data,
         )
 
     location.active = False
     location.save(update_fields=["active", "updated_at"])
 
     return Response(status=status.HTTP_204_NO_CONTENT)
+
+def save_location_response(serializer, *, replace=False, http_status=status.HTTP_200_OK):
+    """Grava o local e traduz os erros dos materiais pelo código SICRO."""
+    try:
+        location = save_supplier_location(serializer, replace=replace)
+    except UnknownMaterialCodes as exc:
+        return Response(
+            {"material_codes": [f"Material {code} não encontrado no SICRO." for code in exc.codes]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    except PricebookError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+
+    return Response(
+        SupplierLocationSerializer(location_with_related_data(location)).data,
+        status=http_status,
+    )
+
+
+def location_with_related_data(location):
+    return locations_with_related_data(
+        SupplierLocation.objects.select_related("supplier")
+    ).get(pk=location.pk)
+
+
+@api_view(["GET"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasLocationListScope])
+def list_natures(request):
+    """Naturezas ativas dos locais (pedreira, areal, usina...), para o cadastro."""
+    natures = MaterialNature.objects.filter(active=True).order_by("group_code", "name")
+    return Response([
+        {
+            "id": nature.pk,
+            "code": nature.code,
+            "name": nature.name,
+            "group_code": nature.group_code,
+            "icon_key": nature.icon_key,
+        }
+        for nature in natures
+    ])

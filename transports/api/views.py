@@ -48,6 +48,7 @@ from rest_framework.response import Response
 from app.api.abc_views import _decimals_as_strings
 from app.api.budget_permissions import _MethodScope
 from app.models import Budget, BudgetComposition, BudgetService
+from occurrences.models import SupplierLocation
 from security.authentication import ManifoldJWTAuthentication
 from transports.application import (
     CompositionNotInBudget,
@@ -94,6 +95,7 @@ class RouteSerializer(serializers.Serializer):
     service_id = serializers.IntegerField()
     item_code = serializers.CharField(max_length=100)
     origin = serializers.CharField(max_length=200, allow_blank=True, required=False, default="")
+    supplier_location_id = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
     destination = serializers.CharField(max_length=200, allow_blank=True, required=False, default="")
     km_ln = serializers.DecimalField(12, 3, min_value=Decimal("0"), required=False, default=Decimal("0"))
     km_rp = serializers.DecimalField(12, 3, min_value=Decimal("0"), required=False, default=Decimal("0"))
@@ -120,6 +122,7 @@ def _route(route) -> dict | None:
         return None
     return {
         "origin": route.origin,
+        "supplier_location_id": route.supplier_location_id,
         "destination": route.destination,
         **{f"km_{via.lower()}": route.distance(via) for via in VIAS},
         "total_km": route.total_km,
@@ -280,10 +283,24 @@ def budget_transport_routes(request, budget_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    location_ids = {route["supplier_location_id"] for route in routes} - {None}
+    locations = SupplierLocation.objects.filter(pk__in=location_ids, active=True).in_bulk()
+    missing = sorted(location_ids - set(locations))
+    if missing:
+        return Response(
+            {"routes": [f"Local(is) de fornecimento {missing} não encontrado(s) ou inativo(s)."]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     with transaction.atomic():
         for route in routes:
             values = {name: route[name] for name in ("origin", "destination", *KM_FIELDS)}
-            empty = not values["origin"] and not values["destination"] and not any(
+            location = locations.get(route["supplier_location_id"])
+            values["supplier_location"] = location
+            if location is not None and not values["origin"].strip():
+                # Sem texto, a origem é o nome do local escolhido.
+                values["origin"] = f"{location.name} — {location.municipality}/{location.state}"[:200]
+            empty = location is None and not values["origin"] and not values["destination"] and not any(
                 values[name] for name in KM_FIELDS
             )
             if empty:

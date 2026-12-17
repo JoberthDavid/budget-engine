@@ -65,6 +65,7 @@ class ServiceInput:
 class Route:
     origin: str = ""
     destination: str = ""
+    supplier_location_id: int | None = None
     km: dict[str, Decimal] = field(default_factory=dict)
 
     def distance(self, via: str) -> Decimal:

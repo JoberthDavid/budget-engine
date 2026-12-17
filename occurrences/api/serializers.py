@@ -98,6 +98,14 @@ class SupplierLocationSerializer(serializers.ModelSerializer):
         write_only=True,
     )
 
+    # Materiais pelo código SICRO (ex.: M0028): a descrição e a unidade
+    # vêm do pricebook-engine, como na cotação.
+    material_codes = serializers.ListField(
+        child=serializers.CharField(max_length=50),
+        required=False,
+        write_only=True,
+    )
+
     supplier = serializers.PrimaryKeyRelatedField(
         queryset=Supplier.objects.all(),
     )
@@ -125,6 +133,7 @@ class SupplierLocationSerializer(serializers.ModelSerializer):
             "active",
             "nature_ids",
             "material_ids",
+            "material_codes",
             "materials",
             "natures",
             "created_at",
@@ -213,6 +222,19 @@ class SupplierLocationSerializer(serializers.ModelSerializer):
                         f"{sorted(missing)}"
                     )
                 })
+
+        material_codes = attrs.get("material_codes")
+        if material_codes is not None:
+            codes = [code.strip().upper() for code in material_codes]
+            if any(not code for code in codes):
+                raise serializers.ValidationError({
+                    "material_codes": "Informe o código SICRO de cada material."
+                })
+            if len(codes) != len(set(codes)):
+                raise serializers.ValidationError({
+                    "material_codes": "Existem materiais duplicados."
+                })
+            attrs["material_codes"] = codes
 
         material_ids = attrs.get("material_ids")
         if material_ids is not None:

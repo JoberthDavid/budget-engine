@@ -135,6 +135,46 @@ class TransportAPITests(TestCase):
         self.assertEqual(self.client.get(self.url("/compositions/X9")).status_code, 404)
         self.assertEqual(self.client.get(self.url("/compositions/C1?service_id=abc")).status_code, 400)
 
+    def test_origem_escolhida_entre_os_locais_de_fornecimento(self):
+        from occurrences.models import Supplier, SupplierLocation
+
+        supplier = Supplier.objects.create(legal_name="Areal Lemos Ltda")
+        location = SupplierLocation.objects.create(
+            supplier=supplier, name="Areal Lemos", municipality="Goiânia", state="GO"
+        )
+
+        # Sem texto de origem, vale o nome do local.
+        response = self.put_route(self.s1, supplier_location_id=location.pk, km_pv="30")
+        self.assertEqual(response.status_code, 200, response.content)
+        item = response.json()["services"][0]["items"][0]
+        self.assertEqual(item["route"]["origin"], "Areal Lemos — Goiânia/GO")
+        self.assertEqual(item["route"]["supplier_location_id"], location.pk)
+        route = ServiceTransportRoute.objects.get(service=self.s1)
+        self.assertEqual(route.supplier_location, location)
+
+        # Texto informado prevalece; o vínculo com o local fica.
+        self.put_route(self.s1, supplier_location_id=location.pk, origin="Areal Lemos, porto 2", km_pv="30")
+        route.refresh_from_db()
+        self.assertEqual((route.origin, route.supplier_location_id), ("Areal Lemos, porto 2", location.pk))
+
+        # Desativar o local apaga só o vínculo: a origem em texto continua.
+        location.delete()
+        route.refresh_from_db()
+        self.assertEqual((route.origin, route.supplier_location_id), ("Areal Lemos, porto 2", None))
+
+    def test_local_de_origem_inexistente_ou_inativo(self):
+        from occurrences.models import Supplier, SupplierLocation
+
+        location = SupplierLocation.objects.create(
+            supplier=Supplier.objects.create(legal_name="Pedreira"),
+            name="Pedreira", municipality="Brasília", state="DF", active=False,
+        )
+        for location_id in (location.pk, 99999):
+            response = self.put_route(self.s1, supplier_location_id=location_id, km_pv="1")
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertIn("não encontrado(s) ou inativo(s)", response.json()["routes"][0])
+        self.assertFalse(ServiceTransportRoute.objects.exists())
+
     def test_relatorio_momento_e_dmt_por_servico_e_material(self):
         response = self.put_route(self.s1, origin="Areal", destination="Obra", km_ln="2", km_pv="30")
 

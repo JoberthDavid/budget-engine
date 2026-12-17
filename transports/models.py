@@ -55,6 +55,16 @@ class ServiceTransportRoute(models.Model):
     item_code = models.CharField(max_length=100)
 
     origin = models.CharField(max_length=200, blank=True, default="")
+    # Local de fornecimento de onde o material sai (UC15). O texto de
+    # origin continua gravado: é o que aparece no relatório e sobrevive à
+    # desativação do local.
+    supplier_location = models.ForeignKey(
+        "occurrences.SupplierLocation",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="transport_routes",
+    )
     destination = models.CharField(max_length=200, blank=True, default="")
 
     # Distância por tipo de via (km): leito natural, revestimento
