@@ -32,6 +32,7 @@ from quotations.api.views import (
     quotation_detail,
     quotations,
 )
+from mobilization.api.views import budget_mobilization
 from transports.api.views import (
     budget_composition_transport,
     budget_transport_routes,
@@ -98,6 +99,7 @@ urlpatterns = [
         budget_transport_services,
         name="budget-transport-services",
     ),
+    path("budgets/<int:budget_id>/mobilization", budget_mobilization, name="budget-mobilization"),
     path("budgets/<int:budget_id>/comments", budget_comments, name="budget-comments"),
     path(
         "budgets/<int:budget_id>/comments/<int:comment_id>",

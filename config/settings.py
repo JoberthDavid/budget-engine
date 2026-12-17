@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     "ner.apps.NerConfig",
     "transports.apps.TransportsConfig",
     "asphalt.apps.AsphaltConfig",
+    "mobilization.apps.MobilizationConfig",
 ]
 
 MIDDLEWARE = [

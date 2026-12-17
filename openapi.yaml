@@ -255,6 +255,76 @@ paths:
           description: Apagado.
         '409':
           description: Orçamento finalizado.
+  /budgets/{budget_id}/mobilization:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Mobilização e desmobilização de equipamentos (UC-16)
+      operationId: getBudgetMobilization
+      description: >
+        Equipamentos das composições do orçamento (insumos EQ, com CHP e CHI
+        da valorização da curva ABC de insumos), a rota da base até a obra e
+        o custo por equipamento. TRANSPORTED: (2 × ida + carga) × CHP do
+        transportador + (ida + carga) × CHI do equipamento; SELF_PROPELLED:
+        ida × CHP do equipamento; EXCLUDED: zero. Desmobilização = mobilização.
+        O CHP dos transportadores vem do pricebook (UF, data-base e
+        desoneração do orçamento). Com issue CRITICAL os totais vêm null.
+        refresh=true recalcula a valorização. Escopo budgets:budgets:read.
+      parameters:
+        - {name: refresh, in: query, required: false, schema: {type: boolean}}
+      responses:
+        '200':
+          description: Relatório.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetMobilizationReport'
+    put:
+      summary: Grava a rota, as velocidades e os equipamentos da mobilização
+      operationId: putBudgetMobilization
+      description: >
+        Todos os campos são opcionais; o que não vier fica como está. Em
+        equipments, "default": true volta o equipamento aos padrões
+        (quantidade 1, modo pela descrição, transportador do orçamento).
+        Orçamento finalizado responde 409. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                origin: {type: string, maxLength: 200}
+                supplier_location_id: {type: integer, nullable: true, description: Local ativo das ocorrências (UC-15); sem origem digitada, ela vira "nome — município/UF".}
+                destination: {type: string, maxLength: 200}
+                km_ln: {type: string, example: "0"}
+                km_rp: {type: string, example: "12"}
+                km_pv: {type: string, example: "85.5"}
+                speed_ln: {type: string, description: km/h, maior que zero, example: "15"}
+                speed_rp: {type: string, example: "25"}
+                speed_pv: {type: string, example: "40"}
+                loading_hours: {type: string, description: Carga e descarga por viagem (h), example: "1"}
+                default_transporter_code: {type: string, pattern: '^E\d{4}$', example: E9665}
+                equipments:
+                  type: array
+                  items:
+                    type: object
+                    required: [code]
+                    properties:
+                      code: {type: string, pattern: '^E\d{4}$'}
+                      default: {type: boolean}
+                      quantity: {type: integer, minimum: 0}
+                      mode: {type: string, enum: [TRANSPORTED, SELF_PROPELLED, EXCLUDED]}
+                      transporter_code: {type: string, description: Vazio = transportador padrão do orçamento.}
+      responses:
+        '200':
+          description: Relatório, no formato do GET.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetMobilizationReport'
+        '400': {description: Dados inválidos ou local de origem inativo.}
+        '409': {description: Orçamento finalizado.}
   /budgets/{budget_id}/transports:
     parameters:
       - {name: budget_id, in: path, required: true, schema: {type: integer}}
@@ -672,6 +742,68 @@ paths:
           description: Orçamento finalizado.
 components:
   schemas:
+    BudgetMobilizationReport:
+      type: object
+      properties:
+        budget_id: {type: integer}
+        budget_status: {type: string}
+        monetary_base_date: {type: string, format: date}
+        complete: {type: boolean}
+        route:
+          type: object
+          properties:
+            origin: {type: string}
+            supplier_location_id: {type: integer, nullable: true}
+            destination: {type: string}
+            km_ln: {type: string}
+            km_rp: {type: string}
+            km_pv: {type: string}
+            total_km: {type: string}
+            speed_ln: {type: string}
+            speed_rp: {type: string}
+            speed_pv: {type: string}
+            loading_hours: {type: string}
+            one_way_hours: {type: string}
+        default_transporter_code: {type: string}
+        transporters:
+          type: array
+          items: {$ref: '#/components/schemas/MobilizationTransporter'}
+        equipments:
+          type: array
+          items:
+            type: object
+            properties:
+              code: {type: string}
+              description: {type: string}
+              productive_price: {type: string, nullable: true}
+              unproductive_price: {type: string, nullable: true}
+              composition_codes: {type: array, items: {type: string}}
+              quantity: {type: integer}
+              mode: {type: string, enum: [TRANSPORTED, SELF_PROPELLED, EXCLUDED]}
+              default: {type: boolean}
+              transporter: {allOf: [{$ref: '#/components/schemas/MobilizationTransporter'}], nullable: true}
+              transporter_hours: {type: string}
+              equipment_hours: {type: string}
+              trip_cost: {type: string, nullable: true}
+              mobilization_cost: {type: string, nullable: true}
+              demobilization_cost: {type: string, nullable: true}
+              total_cost: {type: string, nullable: true}
+        mobilization_cost: {type: string, nullable: true}
+        demobilization_cost: {type: string, nullable: true}
+        total_cost: {type: string, nullable: true}
+        issues: {type: array, items: {type: object}}
+        cache:
+          type: object
+          properties:
+            hits: {type: integer}
+            misses: {type: integer}
+            refreshed: {type: boolean}
+    MobilizationTransporter:
+      type: object
+      properties:
+        code: {type: string}
+        description: {type: string}
+        productive_price: {type: string, nullable: true}
     BudgetAsphaltMaterials:
       type: object
       properties:
