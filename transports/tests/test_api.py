@@ -103,6 +103,38 @@ class TransportAPITests(TestCase):
             format="json",
         )
 
+    def test_transporte_de_uma_composicao_linha_a_linha(self):
+        self.put_route(self.s1, origin="Areal", destination="Obra", km_ln="2", km_pv="30")
+        self.engine.price_calls.clear()
+
+        response = self.client.get(self.url(f"/compositions/C1?service_id={self.s1.pk}"))
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual(body["mode"], "EMBEDDED")
+        self.assertEqual(body["service"]["code"], "S1")
+        self.assertEqual(body["reference_base_date"], "2023-07-01")
+        # LN: 1,5 t × 2 km × 2,00 = 6,00; PV: 1,5 × 30 × 1,00 = 45,00.
+        self.assertEqual(
+            [(line["via"], line["factor"], line["km"], line["transport_unit_cost"], line["cost"])
+             for line in body["lines"]],
+            [("LN", "1.5", "2.000", "2.00", "6.0000"), ("PV", "1.5", "30.000", "1.00", "45.0000")],
+        )
+        self.assertEqual(body["transport_unit_cost"], "51.0000")
+        self.assertEqual(sorted(self.engine.price_calls), ["T-LN", "T-PV"])
+
+        # Serviço sem rota: os fatores aparecem, sem custo e sem preço.
+        other = self.client.get(self.url(f"/compositions/C1?service_id={self.s2.pk}")).json()
+        self.assertEqual([(line["km"], line["cost"], line["has_route"]) for line in other["lines"]],
+                         [("0", None, False), ("0", None, False)])
+        self.assertEqual(other["transport_unit_cost"], "0.0000")
+
+        # Sem service_id: o primeiro serviço com a composição.
+        first = self.client.get(self.url("/compositions/C1")).json()
+        self.assertEqual(first["service"]["id"], self.s1.pk)
+
+        self.assertEqual(self.client.get(self.url("/compositions/X9")).status_code, 404)
+        self.assertEqual(self.client.get(self.url("/compositions/C1?service_id=abc")).status_code, 400)
+
     def test_relatorio_momento_e_dmt_por_servico_e_material(self):
         response = self.put_route(self.s1, origin="Areal", destination="Obra", km_ln="2", km_pv="30")
 

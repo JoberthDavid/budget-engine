@@ -13,6 +13,7 @@ from transports.domain.report import (
     CompositionInput,
     Route,
     ServiceInput,
+    UNIT_COST,
     TransportFactor,
     build_report,
     embedded_unit_costs,
@@ -333,3 +334,118 @@ class EmbeddedTransportCosts:
 
     def __call__(self, request: BudgetCalculationRequest):
         return embedded_transport_costs(request, self.port, self.calculator, self.cache)
+
+
+class CompositionNotInBudget(LookupError):
+    pass
+
+
+def composition_transport_detail(
+    budget: Budget,
+    composition_id: str,
+    *,
+    service_id: int | None = None,
+    reference_base_date: str | None = None,
+    port,
+    cache=None,
+) -> dict:
+    """Transporte de uma composição do orçamento (detalhe da composição).
+
+    Para cada item transportado (todos os níveis) e via: fator (t por
+    unidade da composição), km da rota do serviço, composição de transporte
+    do SICRO, preço dela (R$/t·km) e custo por unidade da composição. É a
+    conta do modo EMBEDDED (embedded_unit_costs), linha a linha. Sem
+    service_id, vale o primeiro serviço que tem a composição.
+    """
+
+    services = stored_services(budget)
+    chosen = None
+    for service in services:
+        if service_id is not None and service.id != service_id:
+            continue
+        for item in service.compositions:
+            if item.composition_id != composition_id:
+                continue
+            if reference_base_date and item.reference_base_date != reference_base_date:
+                continue
+            chosen = (service, item)
+            break
+        if chosen:
+            break
+    if chosen is None:
+        raise CompositionNotInBudget(composition_id)
+
+    service, item = chosen
+    single = ServiceInput(
+        id=service.id,
+        label=service.label,
+        code=service.code,
+        description=service.description,
+        unit=service.unit,
+        quantity=service.quantity,
+        compositions=(item,),
+    )
+    key = (item.composition_id, item.reference_base_date)
+    factors, issues = load_factors(budget, [single], port, cache)
+    routes = stored_routes([service.id])
+
+    prices: dict[Key, Decimal] = {}
+    for code, reference in sorted(priced_transports(single, factors, routes)):
+        try:
+            prices[(code, reference)] = port.calculate(
+                source_file_uf=budget.source_file_uf.upper(),
+                methodology=budget.methodology,
+                type_system=budget.type_system,
+                monetary_base_date=budget.monetary_base_date.isoformat(),
+                composition_id=code,
+                reference_base_date=reference,
+                overrides={},
+            ).unit_cost
+        except NotImplementedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - vira issue
+            issues.append(
+                ValidationIssue(
+                    code="TRANSPORT_PRICE_ERROR",
+                    severity="CRITICAL",
+                    entity="CompositionItem",
+                    entity_id=code,
+                    message=f"Preço do transporte {code} indisponível: {exc}",
+                )
+            )
+
+    lines = []
+    total = Decimal(0)
+    for tf in factors.get(key, []):
+        route = routes.get((service.id, tf.item_code))
+        km = route.distance(tf.via) if route else Decimal(0)
+        price = prices.get((tf.transport_code, item.reference_base_date)) if km > 0 else None
+        cost = (tf.factor * km * price).quantize(UNIT_COST) if price is not None else None
+        if cost is not None:
+            total += cost
+        lines.append(
+            {
+                "item_code": tf.item_code,
+                "item_description": tf.item_description,
+                "item_unit": tf.item_unit,
+                "via": tf.via,
+                "factor": tf.factor,
+                "km": km,
+                "transport_code": tf.transport_code,
+                "transport_description": tf.transport_description,
+                "transport_unit": tf.transport_unit,
+                "transport_unit_cost": price,
+                "cost": cost,
+                "has_route": route is not None and route.total_km > 0,
+            }
+        )
+
+    return {
+        "mode": transport_mode(budget.pk),
+        "service": {"id": service.id, "code": service.code, "description": service.description},
+        "composition_id": item.composition_id,
+        "reference_base_date": item.reference_base_date,
+        "lines": lines,
+        "transport_unit_cost": total.quantize(UNIT_COST),
+        "issues": issues,
+    }

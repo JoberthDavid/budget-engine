@@ -11,6 +11,9 @@ PUT   budgets/<id>/transports/routes    grava rotas por serviço e item:
 POST  budgets/<id>/transports/services  importa as composições de
                                         transporte nos serviços (só no
                                         modo SERVICES)
+GET   budgets/<id>/transports/compositions/<código>?service_id=&reference_base_date=
+                                        transporte de uma composição, linha a
+                                        linha (detalhe da composição)
 
 Os fatores de transporte vêm do composition-engine (t por unidade de cada
 composição, todos os níveis) e ficam em cache por composição e data-base.
@@ -47,7 +50,9 @@ from app.api.budget_permissions import _MethodScope
 from app.models import Budget, BudgetComposition, BudgetService
 from security.authentication import ManifoldJWTAuthentication
 from transports.application import (
+    CompositionNotInBudget,
     build_budget_report,
+    composition_transport_detail,
     import_transport_compositions,
     remove_transport_compositions,
     transport_mode,
@@ -315,3 +320,35 @@ def budget_transport_services(request, budget_id):
 
     import_transport_compositions(budget, get_transport_factors(), get_transport_factors_cache())
     return _report_response(budget)[0]
+
+
+@api_view(["GET"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetTransportScope])
+def budget_composition_transport(request, budget_id, composition_id):
+    """Transporte de uma composição do orçamento: item × via, fator, km da
+    rota do serviço, preço do transporte e custo por unidade. No modo
+    EMBEDDED esse custo entra no custo unitário da composição; no modo
+    SERVICES fica só como referência (o transporte vai em composições
+    próprias no serviço)."""
+
+    budget = get_object_or_404(Budget, pk=budget_id)
+    service_id = request.query_params.get("service_id") or None
+    if service_id is not None and not str(service_id).isdigit():
+        return Response({"service_id": ["Informe um número."]}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        detail = composition_transport_detail(
+            budget,
+            composition_id,
+            service_id=int(service_id) if service_id else None,
+            reference_base_date=request.query_params.get("reference_base_date") or None,
+            port=get_transport_factors(),
+            cache=get_transport_factors_cache(),
+        )
+    except CompositionNotInBudget:
+        return Response(
+            {"detail": f"A composição {composition_id} não está nos serviços deste orçamento."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    detail["issues"] = [_issue(issue) for issue in detail["issues"]]
+    return Response(_decimals_as_strings(detail))

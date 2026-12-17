@@ -359,6 +359,26 @@ paths:
                 $ref: '#/components/schemas/BudgetTransportReport'
         '409':
           description: Orçamento finalizado, modo EMBEDDED ou relatório com issue CRITICAL.
+  /budgets/{budget_id}/transports/compositions/{composition_id}:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      - {name: composition_id, in: path, required: true, schema: {type: string}}
+      - {name: service_id, in: query, required: false, schema: {type: integer}}
+      - {name: reference_base_date, in: query, required: false, schema: {type: string, format: date}}
+    get:
+      summary: Transporte de uma composição do orçamento, linha a linha
+      operationId: getBudgetCompositionTransport
+      description: >
+        Item transportado × via: fator (t por unidade da composição), km da
+        rota do serviço, composição de transporte do SICRO, preço (R$/t·km)
+        e custo por unidade. No modo EMBEDDED, transport_unit_cost entra no
+        custo unitário da composição. Sem service_id, vale o primeiro
+        serviço que tem a composição. Escopo budgets:budgets:read.
+      responses:
+        '200':
+          description: Linhas de transporte e o custo por unidade.
+        '404':
+          description: A composição não está nos serviços do orçamento.
   /budgets/{budget_id}/asphalt-materials:
     parameters:
       - {name: budget_id, in: path, required: true, schema: {type: integer}}
