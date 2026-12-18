@@ -112,7 +112,7 @@ class InputValueApiTests(QuotationAPITestBase):
         self.assertEqual((body["value"], body["sicro_value"]), ("80.0000", "80.0000"))
         self.assertEqual(body["source"], "QUOTATION")
         self.assertEqual(body["budget_quotation_id"], link_id)
-        self.assertIn("Areal Lemos", body["justification"])
+        self.assertEqual(body["justification"], "Cotação Areal Lemos de 10/05/2024: R$ 88,00/m³.")
 
     def test_adotar_de_novo_troca_o_valor(self):
         self.client.post(self.url(), {"code": "M0028", "group": "MA", "value": "50"}, format="json")

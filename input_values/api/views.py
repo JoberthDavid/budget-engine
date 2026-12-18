@@ -92,6 +92,13 @@ class FromQuotationSerializer(serializers.Serializer):
     justification = serializers.CharField(required=False, allow_blank=True, default="")
 
 
+def _brl(value: Decimal) -> str:
+    """1234.5 → 1.234,50 (2 casas, ou 4 quando o preço as tem)."""
+    places = 2 if value == value.quantize(Decimal("0.01")) else 4
+    text = f"{value:,.{places}f}"
+    return text.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
 def input_value_data(item: BudgetInputValue) -> dict:
     difference = None
     if item.sicro_value:
@@ -302,8 +309,8 @@ def budget_input_value_from_quotation(request, budget_id):
     item.source = BudgetInputValue.Source.QUOTATION
     item.budget_quotation = link
     item.justification = data["justification"] or (
-        f"Cotação {link.supplier_name_snapshot} de {link.quoted_at_snapshot.isoformat()}"
-        f" ({link.unit_price_snapshot} / {link.unit_snapshot})."
+        f"Cotação {link.supplier_name_snapshot} de {link.quoted_at_snapshot:%d/%m/%Y}: "
+        f"R$ {_brl(link.unit_price_snapshot)}/{link.unit_snapshot}."
     )
     item.updated_by_user_id = principal(request).user_id
     error = _save(item)
