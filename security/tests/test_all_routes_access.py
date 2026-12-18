@@ -17,6 +17,7 @@ from rest_framework.test import APIClient
 
 from app.models import Budget, BudgetComment, BudgetComposition, BudgetService, BudgetServiceGroup, Project
 from input_values.models import BudgetCompositionStructure, BudgetInputValue
+from own_items.models import OwnItem
 from work_plans.models import WorkPlan
 from bdi.models import BDI, BDIMethod, BudgetBDI
 from security.permissions import HasScope
@@ -80,6 +81,7 @@ class AllRoutesAccessTests(TestCase):
         group = BudgetServiceGroup.objects.create(budget=budget, code="01", description="G")
         plan = WorkPlan.objects.create(budget=budget, name="2026", start_date="2026-01-01", end_date="2026-12-31")
         input_value = BudgetInputValue.objects.create(budget=budget, code="M0001", group="MA", value=1)
+        own_item = OwnItem.objects.create(kind="MA", code="PM-0001", description="x", unit="t", owner_user_id=3)
         structure = BudgetCompositionStructure.objects.create(
             budget=budget, code="C1", reference_base_date="2023-07-01", production=1
         )
@@ -97,6 +99,7 @@ class AllRoutesAccessTests(TestCase):
             "plan_id": plan.pk,
             "input_value_id": input_value.pk,
             "structure_id": structure.pk,
+            "own_item_id": own_item.pk,
         }
         self.budget = budget
         self.outsider = client_for(1)

@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from app.models import Budget
 from input_values import finalization
 from input_values.api.views import HasInputValueScope
-from input_values.structures import decimal_text, engine_payload
+from input_values.structures import engine_payload
 from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
 
@@ -56,17 +56,19 @@ def budget_finalization(request, budget_id):
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasInputValueScope])
 def budget_calculation_data(request, budget_id):
+    from own_items.pricing import budget_engine_values
+
     budget = get_object_or_404(Budget, pk=budget_id)
+    engine_values = budget_engine_values(budget)
     by_base: dict[str, list[dict]] = {}
     for structure in budget.composition_structures.prefetch_related("items"):
         by_base.setdefault(structure.reference_base_date.isoformat(), []).append(engine_payload(structure))
     return Response(
         {
             **_data(budget),
-            "input_values": [
-                {"code": item.code, "value": decimal_text(item.value), "classification": item.classification or None}
-                for item in budget.input_values.all()
-            ],
+            "input_values": [item.engine_data() for item in engine_values.values],
+            # UC-19: itens próprios sem preço ou sem reajuste.
+            "warnings": [message for _, message in engine_values.issues],
             "compositions_by_base_date": by_base,
         }
     )

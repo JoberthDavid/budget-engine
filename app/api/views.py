@@ -13,6 +13,7 @@ from app.api.serializers import (
 )
 from app.application.calculate_budget import CalculateBudget
 from app.models import Budget
+from app.domain.models import ValidationIssue
 from security.access import check_budget
 from security.authentication import ManifoldJWTAuthentication
 from security.permissions import HasScope
@@ -79,18 +80,28 @@ def calculate_budget(request):
         finalized = stored(saved)
         if finalized is not None and finalized.result:
             return Response({**finalized.result, "finalization": summary(finalized)})
+    own_issues = []
     if saved is not None:
-        from app.api.abc_views import budget_composition_structures, budget_input_values
+        from app.api.abc_views import budget_composition_structures
+        from own_items.pricing import budget_engine_values
 
+        engine_values = budget_engine_values(saved)
+        own_issues = [
+            ValidationIssue(
+                code="OWN_ITEM_PRICE", severity="WARNING", entity="OwnItem", entity_id=code, message=message
+            )
+            for code, message in engine_values.issues
+        ]
         calculation_request = replace(
             calculation_request,
-            input_values=budget_input_values(saved),
+            input_values=engine_values.values,
             composition_structures=budget_composition_structures(saved),
         )
 
     calculation_id, budget, issues = get_calculate_budget().execute(
         calculation_request
     )
+    issues = [*own_issues, *issues]
 
     return Response(calculation_response_data(calculation_id, budget, issues))
 

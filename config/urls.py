@@ -42,6 +42,13 @@ from work_plans.api.views import (
     work_plan_services,
 )
 from input_values.api.finalization_views import budget_calculation_data, budget_finalization
+from own_items.api.views import (
+    own_item_detail,
+    own_item_next_code,
+    own_items,
+    project_own_item_price,
+    project_own_item_prices,
+)
 from input_values.api.structure_views import budget_composition_structures, composition_structure_detail
 from input_values.api.views import (
     budget_input_value_from_quotation,
@@ -133,6 +140,15 @@ urlpatterns = [
         name="budget-input-value-from-quotation",
     ),
     path("input-values/<int:input_value_id>", input_value_detail, name="input-value-detail"),
+    path("own-items", own_items, name="own-items"),
+    path("own-items/next-code", own_item_next_code, name="own-item-next-code"),
+    path("own-items/<int:own_item_id>", own_item_detail, name="own-item-detail"),
+    path("projects/<int:project_id>/own-item-prices", project_own_item_prices, name="project-own-item-prices"),
+    path(
+        "projects/<int:project_id>/own-item-prices/<int:own_item_id>",
+        project_own_item_price,
+        name="project-own-item-price",
+    ),
     path(
         "budgets/<int:budget_id>/composition-structures",
         budget_composition_structures,

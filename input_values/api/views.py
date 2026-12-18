@@ -200,7 +200,16 @@ def budget_input_values(request, budget_id):
         source=BudgetInputValue.Source.MANUAL,
         updated_by_user_id=principal(request).user_id,
     )
-    if item.group == BudgetInputValue.Group.MATERIAL:
+    from own_items.pricing import project_items
+
+    own = project_items(budget.project).filter(code=code).first()
+    if own is not None:
+        # UC-19: item próprio do domínio do projeto; não está no SICRO.
+        if own.kind != item.group:
+            return _error("group", f"{code} é item próprio do tipo {own.get_kind_display().lower()}.")
+        item.description = item.description or own.description
+        item.unit = item.unit or own.unit
+    elif item.group == BudgetInputValue.Group.MATERIAL:
         price, error = _sicro_material(budget, code)
         if price is None and error is None:
             return _error(

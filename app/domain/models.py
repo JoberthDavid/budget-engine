@@ -39,6 +39,17 @@ class InputValueInput:
     code: str
     value: Decimal
     classification: str | None = None
+    # UC-19: insumo próprio (fora do SICRO), com grupo e unidade.
+    own: bool = False
+    group: str | None = None
+    unit: str | None = None
+
+    def engine_data(self) -> dict:
+        """Formato do composition-engine (input_values)."""
+        data = {"code": self.code, "value": str(self.value), "classification": self.classification or None}
+        if self.own:
+            data.update(own=True, group=self.group, unit=self.unit)
+        return data
 
 
 @dataclass(frozen=True)

@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     "fit.apps.FitConfig",
     "work_plans.apps.WorkPlansConfig",
     "input_values.apps.InputValuesConfig",
+    "own_items.apps.OwnItemsConfig",
 ]
 
 MIDDLEWARE = [

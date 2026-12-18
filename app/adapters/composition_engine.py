@@ -67,14 +67,7 @@ def _input_values_payload(input_values) -> dict:
     if not input_values:
         return {}
     return {
-        "input_values": [
-            {
-                "code": item.code,
-                "value": str(item.value),
-                "classification": item.classification or None,
-            }
-            for item in input_values
-        ]
+        "input_values": [item.engine_data() for item in input_values]
     }
 
 

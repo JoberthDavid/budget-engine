@@ -63,11 +63,11 @@ def get_composition_inputs_cache():
 
 
 def budget_input_values(budget: Budget) -> tuple[InputValueInput, ...]:
-    """Valores de insumo gravados no orçamento (13, passo 1)."""
-    return tuple(
-        InputValueInput(code=item.code, value=item.value, classification=item.classification or None)
-        for item in budget.input_values.all()
-    )
+    """Valores de insumo do orçamento (13, passo 1) e itens próprios com
+    preço no projeto (UC-19), reajustados até a data-base."""
+    from own_items.pricing import budget_engine_values
+
+    return budget_engine_values(budget).values
 
 
 def budget_composition_structures(budget: Budget) -> tuple[CompositionStructureInput, ...]:
