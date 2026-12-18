@@ -81,6 +81,11 @@ class CalculateBudget:
                             if request.input_values
                             else {}
                         ),
+                        **(
+                            {"compositions": structures}
+                            if (structures := request.structures_for(item.reference_base_date))
+                            else {}
+                        ),
                     )
                 except NotImplementedError:
                     raise

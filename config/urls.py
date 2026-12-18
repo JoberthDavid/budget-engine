@@ -41,6 +41,7 @@ from work_plans.api.views import (
     work_plan_schedule,
     work_plan_services,
 )
+from input_values.api.structure_views import budget_composition_structures, composition_structure_detail
 from input_values.api.views import (
     budget_input_value_from_quotation,
     budget_input_values,
@@ -129,6 +130,16 @@ urlpatterns = [
         name="budget-input-value-from-quotation",
     ),
     path("input-values/<int:input_value_id>", input_value_detail, name="input-value-detail"),
+    path(
+        "budgets/<int:budget_id>/composition-structures",
+        budget_composition_structures,
+        name="budget-composition-structures",
+    ),
+    path(
+        "composition-structures/<int:structure_id>",
+        composition_structure_detail,
+        name="composition-structure-detail",
+    ),
     path("budgets/<int:budget_id>/comments", budget_comments, name="budget-comments"),
     path(
         "budgets/<int:budget_id>/comments/<int:comment_id>",

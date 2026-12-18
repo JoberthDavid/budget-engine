@@ -122,6 +122,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
         overrides: dict,
         fit_percentage: Decimal = Decimal("0"),
         input_values: tuple = (),
+        compositions: tuple = (),
     ) -> CalculatedComposition:
         self._validate_configuration()
 
@@ -144,6 +145,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
                 # Só com FIT: sem ele, o pedido é o mesmo de antes do UC-9.
                 **({"fit_percentage": str(fit_percentage)} if fit_percentage else {}),
                 **_input_values_payload(input_values),
+                **({"compositions": list(compositions)} if compositions else {}),
             },
         )
 
@@ -170,6 +172,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
         composition_id: str,
         reference_base_date: str,
         input_values: tuple = (),
+        compositions: tuple = (),
     ) -> ValuedComposition:
         self._validate_configuration()
 
@@ -184,6 +187,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
                 "monetary_base_date": monetary_base_date,
                 "reference_base_date": reference_base_date,
                 **_input_values_payload(input_values),
+                **({"compositions": list(compositions)} if compositions else {}),
             },
         )
 

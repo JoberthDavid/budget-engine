@@ -40,6 +40,7 @@ from app.application.abc_curve import (
 from app.domain.models import (
     BudgetCalculationRequest,
     CompositionItemInput,
+    CompositionStructureInput,
     InputValueInput,
     ServiceItemInput,
 )
@@ -69,6 +70,20 @@ def budget_input_values(budget: Budget) -> tuple[InputValueInput, ...]:
     )
 
 
+def budget_composition_structures(budget: Budget) -> tuple[CompositionStructureInput, ...]:
+    """Estruturas de composição gravadas no orçamento (13, passo 2)."""
+    from input_values.structures import engine_payload
+
+    return tuple(
+        CompositionStructureInput(
+            code=structure.code,
+            reference_base_date=structure.reference_base_date.isoformat(),
+            payload=engine_payload(structure),
+        )
+        for structure in budget.composition_structures.prefetch_related("items")
+    )
+
+
 def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
     """Pedido de cálculo a partir do orçamento gravado."""
     return BudgetCalculationRequest(
@@ -80,6 +95,7 @@ def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
         monetary_base_date=budget.monetary_base_date.isoformat(),
         skip_zero_quantity=budget.quantity_source == Budget.QuantitySource.WORK_PLANS,
         input_values=budget_input_values(budget),
+        composition_structures=budget_composition_structures(budget),
         services=tuple(
             ServiceItemInput(
                 id=str(service.pk),

@@ -1127,6 +1127,84 @@ paths:
       responses:
         '204': {description: Apagado.}
         '409': {description: Orçamento finalizado.}
+  /budgets/{budget_id}/composition-structures:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Estruturas de composição do orçamento (13, passo 2)
+      operationId: listBudgetCompositionStructures
+      description: >
+        Composições cuja estrutura o orçamento muda. Cada uma vale para o
+        orçamento inteiro, nas composições com a mesma data-base de referência,
+        na raiz ou dentro da árvore (auxiliares e tempos fixos).
+      responses:
+        '200': {description: 'Resumo: código, data-base, produção, FIC, changed e changed_items.'}
+    post:
+      summary: Copia a composição do SICRO para o orçamento
+      operationId: copyCompositionStructure
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, reference_base_date]
+              properties:
+                code: {type: string}
+                reference_base_date: {type: string, format: date}
+                justification: {type: string}
+      responses:
+        '201': {description: 'Estrutura copiada (mesmo corpo do GET /composition-structures/{id}).'}
+        '400': {description: Composição fora do SICRO na data-base.}
+        '409': {description: Já copiada, ou orçamento finalizado.}
+        '502': {description: pricebook-engine indisponível.}
+  /composition-structures/{structure_id}:
+    parameters:
+      - {name: structure_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Estrutura com o que mudou em relação ao SICRO
+      operationId: getCompositionStructure
+      description: >
+        items traz cada item com status UNCHANGED, CHANGED (quantidade ou
+        utilização) ou ADDED e a quantidade do SICRO; removed, os itens do SICRO
+        que saíram; used_by_services, os serviços que usam a composição na raiz.
+      responses:
+        '200': {description: Estrutura.}
+    put:
+      summary: Troca o cabeçalho e os itens
+      operationId: updateCompositionStructure
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                production: {type: string, format: decimal, description: '> 0'}
+                fic: {type: string, format: decimal}
+                justification: {type: string}
+                items:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [input_group, code, quantity]
+                    properties:
+                      input_group: {type: string, enum: [EQ, MO, MA, AX, TF, LN, RP, PV, FO]}
+                      code: {type: string}
+                      description: {type: string}
+                      unit: {type: string}
+                      quantity: {type: string, format: decimal}
+                      input_use: {type: string, format: decimal, nullable: true, description: 'Só EQ, obrigatório: utilização produtiva de 0 a 1.'}
+      responses:
+        '200': {description: Estrutura alterada.}
+        '400': {description: Dados inválidos ou composição usando a si mesma.}
+        '409': {description: Orçamento finalizado.}
+    delete:
+      summary: A composição volta à do SICRO
+      operationId: deleteCompositionStructure
+      responses:
+        '204': {description: Apagada.}
+        '409': {description: Orçamento finalizado.}
 components:
   schemas:
     BudgetInputValueInput:
@@ -1881,7 +1959,8 @@ components:
         SERVICE_ITEM_ZERO_QUANTITY. A fonte das quantidades e o group_id do
         serviço são gravados no PATCH do orçamento e do serviço. Com budget_id
         de um orçamento gravado, o cálculo usa os valores de insumo dele
-        (/budgets/{id}/input-values) no lugar dos do SICRO.
+        (/budgets/{id}/input-values) e as estruturas de composição dele
+        (/budgets/{id}/composition-structures) no lugar dos do SICRO.
       properties:
         project_id:
           type: string

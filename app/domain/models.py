@@ -42,6 +42,17 @@ class InputValueInput:
 
 
 @dataclass(frozen=True)
+class CompositionStructureInput:
+    """Estrutura de composição do orçamento (13, passo 2): substitui a do
+    SICRO nas composições do orçamento com a mesma data-base de
+    referência. payload está no formato do composition-engine."""
+
+    code: str
+    reference_base_date: str
+    payload: dict = field(hash=False, compare=False)
+
+
+@dataclass(frozen=True)
 class BudgetCalculationRequest:
     project_id: str
     source_file_uf: str
@@ -57,6 +68,14 @@ class BudgetCalculationRequest:
     skip_zero_quantity: bool = False
     # 13, passo 1: valores de insumo gravados no orçamento.
     input_values: tuple[InputValueInput, ...] = ()
+    # 13, passo 2: estruturas de composição gravadas no orçamento.
+    composition_structures: tuple[CompositionStructureInput, ...] = ()
+
+    def structures_for(self, reference_base_date: str) -> tuple[dict, ...]:
+        """Estruturas do orçamento que valem numa data-base de referência."""
+        return tuple(
+            item.payload for item in self.composition_structures if item.reference_base_date == reference_base_date
+        )
 
 @dataclass(frozen=True)
 class ValidationIssue:

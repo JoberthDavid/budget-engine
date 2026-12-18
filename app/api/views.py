@@ -70,11 +70,16 @@ def calculate_budget(request):
     )
     if saved is not None and saved.quantity_source == Budget.QuantitySource.WORK_PLANS:
         calculation_request = replace(calculation_request, skip_zero_quantity=True)
-    # 13, passo 1: o orçamento gravado usa os valores de insumo dele.
+    # 13, passos 1 e 2: o orçamento gravado usa os valores de insumo e as
+    # estruturas de composição dele.
     if saved is not None:
-        from app.api.abc_views import budget_input_values
+        from app.api.abc_views import budget_composition_structures, budget_input_values
 
-        calculation_request = replace(calculation_request, input_values=budget_input_values(saved))
+        calculation_request = replace(
+            calculation_request,
+            input_values=budget_input_values(saved),
+            composition_structures=budget_composition_structures(saved),
+        )
 
     calculation_id, budget, issues = get_calculate_budget().execute(
         calculation_request

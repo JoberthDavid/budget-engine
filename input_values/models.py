@@ -77,3 +77,68 @@ class BudgetInputValue(models.Model):
     def __str__(self):
         suffix = f" ({self.classification})" if self.classification else ""
         return f"{self.code}{suffix} = {self.value}"
+
+
+class BudgetCompositionStructure(models.Model):
+    """Estrutura de composição do orçamento (13, passo 2).
+
+    Cópia da composição do SICRO, feita quando o usuário a altera no
+    orçamento: cabeçalho (produção, FIC) e itens. Vale para o orçamento
+    inteiro: uma auxiliar alterada muda todas as composições que a usam.
+    sicro_data guarda a estrutura original, para mostrar o que mudou.
+    """
+
+    budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="composition_structures")
+    code = models.CharField(max_length=20)
+    # Data-base da estrutura (analítico do mês) de onde veio a cópia; o
+    # cálculo só a usa nas composições do orçamento com a mesma data-base.
+    reference_base_date = models.DateField()
+    composition_group = models.CharField(max_length=10, blank=True, default="")
+    description = models.CharField(max_length=500, blank=True, default="")
+    unit = models.CharField(max_length=30, blank=True, default="")
+    production = models.DecimalField(max_digits=20, decimal_places=7)
+    fic = models.DecimalField(max_digits=20, decimal_places=7, default=0)
+    sicro_data = models.JSONField(default=dict)
+    justification = models.TextField(blank=True, default="")
+
+    updated_by_user_id = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "budget_composition_structure"
+        ordering = ["code", "reference_base_date"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["budget", "code", "reference_base_date"],
+                name="unique_budget_composition_structure",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.code} ({self.reference_base_date})"
+
+
+class BudgetCompositionStructureItem(models.Model):
+    """Item da estrutura: insumo (EQ, MO, MA), composição auxiliar (AX),
+    tempo fixo (TF) ou transporte (LN, RP, PV, FO)."""
+
+    GROUPS = ("EQ", "MO", "MA", "AX", "TF", "LN", "RP", "PV", "FO")
+
+    structure = models.ForeignKey(BudgetCompositionStructure, on_delete=models.CASCADE, related_name="items")
+    position = models.PositiveIntegerField(default=0)
+    input_group = models.CharField(max_length=2, choices=[(group, group) for group in GROUPS])
+    code = models.CharField(max_length=20)
+    description = models.CharField(max_length=500, blank=True, default="")
+    unit = models.CharField(max_length=30, blank=True, default="")
+    quantity = models.DecimalField(max_digits=20, decimal_places=7, validators=[MinValueValidator(0)])
+    # Equipamento: fração de utilização produtiva (0 a 1).
+    input_use = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    proprietary_item = models.CharField(max_length=50, blank=True, default="")
+
+    class Meta:
+        db_table = "budget_composition_structure_item"
+        ordering = ["position", "id"]
+
+    def __str__(self):
+        return f"{self.input_group} {self.code} × {self.quantity}"

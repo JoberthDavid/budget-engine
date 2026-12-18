@@ -143,9 +143,9 @@ def value_compositions(
     valued: dict[tuple[str, str], ValuedComposition] = {}
     issues: list[ValidationIssue] = []
 
-    # Com valores de insumo do orçamento (13, passo 1) a valorização é deste
-    # orçamento: não lê nem grava o cache, que é só do SICRO.
-    if request.input_values:
+    # Com valores de insumo ou estruturas do orçamento (13, passos 1 e 2) a
+    # valorização é deste orçamento: não lê nem grava o cache, só do SICRO.
+    if request.input_values or request.composition_structures:
         cache = None
 
     if cache is not None and not refresh and keys:
@@ -169,6 +169,11 @@ def value_compositions(
                 composition_id=composition_id,
                 reference_base_date=reference_base_date,
                 **({"input_values": request.input_values} if request.input_values else {}),
+                **(
+                    {"compositions": structures}
+                    if (structures := request.structures_for(reference_base_date))
+                    else {}
+                ),
             ), None
         except NotImplementedError:
             raise
