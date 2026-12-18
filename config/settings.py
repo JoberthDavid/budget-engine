@@ -62,6 +62,7 @@ INSTALLED_APPS = [
     "mobilization.apps.MobilizationConfig",
     "fit.apps.FitConfig",
     "work_plans.apps.WorkPlansConfig",
+    "input_values.apps.InputValuesConfig",
 ]
 
 MIDDLEWARE = [

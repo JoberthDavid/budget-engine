@@ -31,6 +31,17 @@ class ServiceItemInput:
 
 
 @dataclass(frozen=True)
+class InputValueInput:
+    """Valor de insumo do orçamento (13, passo 1): substitui o do SICRO em
+    todas as composições do orçamento. classification só para equipamento
+    (PR ou IM); None vale para qualquer classificação do insumo."""
+
+    code: str
+    value: Decimal
+    classification: str | None = None
+
+
+@dataclass(frozen=True)
 class BudgetCalculationRequest:
     project_id: str
     source_file_uf: str
@@ -44,6 +55,8 @@ class BudgetCalculationRequest:
     # de impedi-lo. Vale para o orçamento com quantidades dos planos e para o
     # cálculo de um plano (serviço que o plano não mede).
     skip_zero_quantity: bool = False
+    # 13, passo 1: valores de insumo gravados no orçamento.
+    input_values: tuple[InputValueInput, ...] = ()
 
 @dataclass(frozen=True)
 class ValidationIssue:

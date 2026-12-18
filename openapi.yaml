@@ -1029,8 +1029,131 @@ paths:
       operationId: deleteWorkPlanSchedule
       responses:
         '204': {description: Apagado.}
+  /budgets/{budget_id}/input-values:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Valores de insumo do orçamento (13, passo 1)
+      operationId: listBudgetInputValues
+      description: >
+        Só os insumos cujo valor o orçamento muda; o resto vem do SICRO. O valor
+        gravado substitui o do SICRO em todas as composições do orçamento
+        (cálculo, detalhe, curva ABC, cronograma e planos). Está na unidade do
+        SICRO e na data-base monetária do orçamento.
+      responses:
+        '200':
+          description: Valores do orçamento.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  budget_id: {type: integer}
+                  budget_status: {type: string}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/BudgetInputValue'}
+    post:
+      summary: Informa o valor de um insumo
+      operationId: createBudgetInputValue
+      description: >
+        Material: descrição, unidade e valor SICRO de referência vêm do
+        pricebook-engine (UF e data-base do orçamento); fora do SICRO responde
+        400. Equipamento exige classification PR ou IM (um valor por
+        classificação); material e mão de obra não têm classificação.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BudgetInputValueInput'}
+      responses:
+        '201':
+          description: Gravado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BudgetInputValue'}
+        '400': {description: Dados inválidos ou material fora do SICRO.}
+        '409': {description: Insumo já tem valor no orçamento, ou orçamento finalizado.}
+  /budgets/{budget_id}/input-values/from-quotation:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    post:
+      summary: Adota uma cotação da pesquisa de preços
+      operationId: adoptQuotationAsInputValue
+      description: >
+        O valor é o preço da cotação convertido para a unidade do SICRO (× fator)
+        e reajustado até a data-base do orçamento, como na pesquisa de preços;
+        sem série de reajuste, o preço convertido. Adotar de novo o mesmo
+        material troca o valor (200).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [budget_quotation_id]
+              properties:
+                budget_quotation_id: {type: integer, description: 'Id do vínculo em /budgets/{id}/quotations.'}
+                justification: {type: string}
+      responses:
+        '200': {description: Valor do material trocado.}
+        '201': {description: Valor do material criado.}
+        '400': {description: Cotação fora da pesquisa, material fora do SICRO, unidade sem fator ou reajuste impossível.}
+        '409': {description: Orçamento finalizado.}
+        '502': {description: pricebook-engine indisponível.}
+  /input-values/{input_value_id}:
+    parameters:
+      - {name: input_value_id, in: path, required: true, schema: {type: integer}}
+    patch:
+      summary: Altera o valor de um insumo
+      operationId: updateBudgetInputValue
+      description: Mudar o valor de um insumo adotado de cotação o torna MANUAL.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                value: {type: string, format: decimal}
+                description: {type: string}
+                unit: {type: string}
+                justification: {type: string}
+      responses:
+        '200': {description: Alterado.}
+        '409': {description: Orçamento finalizado.}
+    delete:
+      summary: O insumo volta ao valor do SICRO
+      operationId: deleteBudgetInputValue
+      responses:
+        '204': {description: Apagado.}
+        '409': {description: Orçamento finalizado.}
 components:
   schemas:
+    BudgetInputValueInput:
+      type: object
+      required: [code, group, value]
+      properties:
+        code: {type: string, maxLength: 20}
+        group: {type: string, enum: [MA, MO, EQ]}
+        classification: {type: string, enum: ['', PR, IM], description: Obrigatória para EQ.}
+        value: {type: string, format: decimal, description: '>= 0, 4 casas.'}
+        description: {type: string}
+        unit: {type: string}
+        justification: {type: string}
+    BudgetInputValue:
+      allOf:
+        - $ref: '#/components/schemas/BudgetInputValueInput'
+        - type: object
+          properties:
+            id: {type: integer}
+            budget_id: {type: integer}
+            sicro_value: {type: string, format: decimal, nullable: true}
+            difference_percent: {type: string, format: decimal, nullable: true}
+            source: {type: string, enum: [MANUAL, QUOTATION]}
+            budget_quotation_id: {type: integer, nullable: true}
+            updated_by_user_id: {type: integer, nullable: true}
+            created_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
     BudgetMobilizationReport:
       type: object
       properties:
@@ -1756,7 +1879,9 @@ components:
         planos de trabalho, UC-12): serviço com quantidade zero fica fora do
         cálculo com o aviso SERVICE_ITEM_NOT_PLANNED em vez do erro
         SERVICE_ITEM_ZERO_QUANTITY. A fonte das quantidades e o group_id do
-        serviço são gravados no PATCH do orçamento e do serviço.
+        serviço são gravados no PATCH do orçamento e do serviço. Com budget_id
+        de um orçamento gravado, o cálculo usa os valores de insumo dele
+        (/budgets/{id}/input-values) no lugar dos do SICRO.
       properties:
         project_id:
           type: string

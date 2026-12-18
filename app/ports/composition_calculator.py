@@ -25,8 +25,10 @@ class CompositionCalculatorPort:
         reference_base_date: str,
         overrides: dict,
         fit_percentage: Decimal = Decimal("0"),
+        input_values: tuple = (),
     ) -> CalculatedComposition:
-        """fit_percentage: FIT do orçamento em fração (UC-9); 0 = sem FIT."""
+        """fit_percentage: FIT do orçamento em fração (UC-9); 0 = sem FIT.
+        input_values: InputValueInput do orçamento (13, passo 1)."""
         raise NotImplementedError
     
 
@@ -119,6 +121,7 @@ class CompositionInputsPort:
         monetary_base_date: str,
         composition_id: str,
         reference_base_date: str,
+        input_values: tuple = (),
     ) -> ValuedComposition:
         raise NotImplementedError
 

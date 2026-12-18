@@ -143,6 +143,11 @@ def value_compositions(
     valued: dict[tuple[str, str], ValuedComposition] = {}
     issues: list[ValidationIssue] = []
 
+    # Com valores de insumo do orçamento (13, passo 1) a valorização é deste
+    # orçamento: não lê nem grava o cache, que é só do SICRO.
+    if request.input_values:
+        cache = None
+
     if cache is not None and not refresh and keys:
         cached = cache.get_many([cache_key(key) for key in keys])
         for key in keys:
@@ -163,6 +168,7 @@ def value_compositions(
                 monetary_base_date=request.monetary_base_date,
                 composition_id=composition_id,
                 reference_base_date=reference_base_date,
+                **({"input_values": request.input_values} if request.input_values else {}),
             ), None
         except NotImplementedError:
             raise

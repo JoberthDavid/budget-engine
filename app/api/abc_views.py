@@ -40,6 +40,7 @@ from app.application.abc_curve import (
 from app.domain.models import (
     BudgetCalculationRequest,
     CompositionItemInput,
+    InputValueInput,
     ServiceItemInput,
 )
 from app.models import Budget, BudgetComposition, BudgetService
@@ -60,6 +61,14 @@ def get_composition_inputs_cache():
     return DjangoCompositionInputsCache()
 
 
+def budget_input_values(budget: Budget) -> tuple[InputValueInput, ...]:
+    """Valores de insumo gravados no orçamento (13, passo 1)."""
+    return tuple(
+        InputValueInput(code=item.code, value=item.value, classification=item.classification or None)
+        for item in budget.input_values.all()
+    )
+
+
 def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
     """Pedido de cálculo a partir do orçamento gravado."""
     return BudgetCalculationRequest(
@@ -70,6 +79,7 @@ def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
         type_system=budget.type_system,
         monetary_base_date=budget.monetary_base_date.isoformat(),
         skip_zero_quantity=budget.quantity_source == Budget.QuantitySource.WORK_PLANS,
+        input_values=budget_input_values(budget),
         services=tuple(
             ServiceItemInput(
                 id=str(service.pk),

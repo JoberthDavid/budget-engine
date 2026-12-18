@@ -61,6 +61,23 @@ INPUTS_GATEWAY_PATH = "/api/integrations/composition-engine/valorizar-insumos-co
 _UPSTREAM_STATUS = re.compile(r"retornou HTTP (\d{3})")
 
 
+def _input_values_payload(input_values) -> dict:
+    """Valores de insumo do orçamento (13, passo 1), no corpo do pedido.
+    Sem eles, o pedido é o mesmo de antes."""
+    if not input_values:
+        return {}
+    return {
+        "input_values": [
+            {
+                "code": item.code,
+                "value": str(item.value),
+                "classification": item.classification or None,
+            }
+            for item in input_values
+        ]
+    }
+
+
 class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort):
     """Calcula composições no composition-engine pelo gateway do manifold.
 
@@ -104,6 +121,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
         reference_base_date: str,
         overrides: dict,
         fit_percentage: Decimal = Decimal("0"),
+        input_values: tuple = (),
     ) -> CalculatedComposition:
         self._validate_configuration()
 
@@ -125,6 +143,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
                 "reference_base_date": reference_base_date,
                 # Só com FIT: sem ele, o pedido é o mesmo de antes do UC-9.
                 **({"fit_percentage": str(fit_percentage)} if fit_percentage else {}),
+                **_input_values_payload(input_values),
             },
         )
 
@@ -150,6 +169,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
         monetary_base_date: str,
         composition_id: str,
         reference_base_date: str,
+        input_values: tuple = (),
     ) -> ValuedComposition:
         self._validate_configuration()
 
@@ -163,6 +183,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
                 "type_system": type_system,
                 "monetary_base_date": monetary_base_date,
                 "reference_base_date": reference_base_date,
+                **_input_values_payload(input_values),
             },
         )
 

@@ -76,6 +76,11 @@ class CalculateBudget:
                             if item.fit_percentage
                             else {}
                         ),
+                        **(
+                            {"input_values": request.input_values}
+                            if request.input_values
+                            else {}
+                        ),
                     )
                 except NotImplementedError:
                     raise

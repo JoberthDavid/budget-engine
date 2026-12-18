@@ -105,6 +105,14 @@ def _project_id_for(kwargs: dict, url_name: str | None):
             .values_list("budget__project_id", flat=True)
             .first()
         )
+    if "input_value_id" in kwargs:
+        from input_values.models import BudgetInputValue
+
+        return (
+            BudgetInputValue.objects.filter(pk=kwargs["input_value_id"])
+            .values_list("budget__project_id", flat=True)
+            .first()
+        )
     if url_name == "budget-composition-detail" and "composition_id" in kwargs:
         return (
             BudgetComposition.objects.filter(pk=kwargs["composition_id"])

@@ -16,6 +16,7 @@ from django.urls import URLPattern, URLResolver, get_resolver
 from rest_framework.test import APIClient
 
 from app.models import Budget, BudgetComment, BudgetComposition, BudgetService, BudgetServiceGroup, Project
+from input_values.models import BudgetInputValue
 from work_plans.models import WorkPlan
 from bdi.models import BDI, BDIMethod, BudgetBDI
 from security.permissions import HasScope
@@ -78,6 +79,7 @@ class AllRoutesAccessTests(TestCase):
         comment = BudgetComment.objects.create(budget=budget, text="x", author_user_id=3)
         group = BudgetServiceGroup.objects.create(budget=budget, code="01", description="G")
         plan = WorkPlan.objects.create(budget=budget, name="2026", start_date="2026-01-01", end_date="2026-12-31")
+        input_value = BudgetInputValue.objects.create(budget=budget, code="M0001", group="MA", value=1)
 
         # Valor de cada id da URL: o objeto do projeto alheio.
         self.ids = {
@@ -90,6 +92,7 @@ class AllRoutesAccessTests(TestCase):
             "link_id": 999999,
             "group_id": group.pk,
             "plan_id": plan.pk,
+            "input_value_id": input_value.pk,
         }
         self.budget = budget
         self.outsider = client_for(1)
