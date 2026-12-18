@@ -16,7 +16,7 @@ from django.urls import URLPattern, URLResolver, get_resolver
 from rest_framework.test import APIClient
 
 from app.models import Budget, BudgetComment, BudgetComposition, BudgetService, BudgetServiceGroup, Project
-from input_values.models import BudgetCompositionStructure, BudgetInputValue
+from input_values.models import BudgetCompositionStructure, BudgetInputSubstitution, BudgetInputValue
 from own_items.models import OwnItem
 from work_plans.models import WorkPlan
 from bdi.models import BDI, BDIMethod, BudgetBDI
@@ -85,6 +85,9 @@ class AllRoutesAccessTests(TestCase):
         structure = BudgetCompositionStructure.objects.create(
             budget=budget, code="C1", reference_base_date="2023-07-01", production=1
         )
+        substitution = BudgetInputSubstitution.objects.create(
+            budget=budget, group="MO", sicro_code="P0001", code="CT-MO-001", description="x", value=1
+        )
 
         # Valor de cada id da URL: o objeto do projeto alheio.
         self.ids = {
@@ -99,6 +102,7 @@ class AllRoutesAccessTests(TestCase):
             "plan_id": plan.pk,
             "input_value_id": input_value.pk,
             "structure_id": structure.pk,
+            "substitution_id": substitution.pk,
             "own_item_id": own_item.pk,
         }
         self.budget = budget

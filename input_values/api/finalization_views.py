@@ -59,13 +59,24 @@ def budget_calculation_data(request, budget_id):
     from own_items.compositions import budget_compositions, is_complete, structure_payload
     from own_items.pricing import budget_engine_values
 
+    from input_values.substitutions import structure_payloads, substituted_codes, substitutions
+
     budget = get_object_or_404(Budget, pk=budget_id)
     engine_values = budget_engine_values(budget)
+    rows = substitutions(budget)
+    replaced = substituted_codes(rows)
     by_base: dict[str, list[dict]] = {}
     for structure in budget.composition_structures.prefetch_related("items"):
+        if structure.code in replaced:
+            continue
         by_base.setdefault(structure.reference_base_date.isoformat(), []).append(engine_payload(structure))
-    # UC-19: as composições próprias valem em todas as data-bases do orçamento.
-    own = [structure_payload(item) for item in budget_compositions(budget) if is_complete(item)]
+    # UC-19: as composições próprias valem em todas as data-bases do orçamento;
+    # Cotações: as auxiliares substituídas (preço fechado) também.
+    own = [
+        structure_payload(item)
+        for item in budget_compositions(budget)
+        if is_complete(item) and item.code not in replaced
+    ] + structure_payloads(rows)
     if own:
         bases = {item.isoformat() for item in budget.compositions.values_list("reference_base_date", flat=True)}
         for base in bases | set(by_base):

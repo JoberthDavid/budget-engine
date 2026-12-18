@@ -184,3 +184,75 @@ class BudgetFinalization(models.Model):
 
     def __str__(self):
         return f"Orçamento {self.budget_id} finalizado em {self.finalized_at:%d/%m/%Y}"
+
+
+class BudgetInputSubstitution(models.Model):
+    """Cotações: insumo novo que substitui um item do SICRO no orçamento.
+
+    Vale em todas as composições do orçamento, inclusive dentro das
+    atividades auxiliares. Equipamento, material e mão de obra: o valor
+    cotado entra no lugar do valor do SICRO e a linha mostra o código e a
+    descrição do substituto, com a quantidade da composição. Atividade
+    auxiliar: a auxiliar do SICRO vira um preço fechado (R$ por unidade da
+    auxiliar), sem estrutura.
+
+    Valores na unidade do item do SICRO e na data-base do orçamento.
+    """
+
+    class Group(models.TextChoices):
+        EQUIPMENT = "EQ", "Equipamento"
+        MATERIAL = "MA", "Material"
+        LABOR = "MO", "Mão de obra"
+        AUXILIARY = "AX", "Atividade auxiliar"
+
+    budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="input_substitutions")
+    group = models.CharField(max_length=2, choices=Group.choices)
+
+    # Item do SICRO substituído.
+    sicro_code = models.CharField(max_length=20)
+    sicro_description = models.CharField(max_length=500, blank=True, default="")
+    sicro_unit = models.CharField(max_length=30, blank=True, default="")
+
+    # Insumo novo.
+    code = models.CharField(max_length=20)
+    description = models.CharField(max_length=250)
+    # Material, mão de obra e auxiliar; equipamento usa os dois abaixo.
+    value = models.DecimalField(max_digits=20, decimal_places=4, null=True, blank=True, validators=[MinValueValidator(0)])
+    productive_value = models.DecimalField(
+        max_digits=20, decimal_places=4, null=True, blank=True, validators=[MinValueValidator(0)]
+    )
+    unproductive_value = models.DecimalField(
+        max_digits=20, decimal_places=4, null=True, blank=True, validators=[MinValueValidator(0)]
+    )
+
+    # Origem da cotação (informativo).
+    supplier = models.CharField(max_length=200, blank=True, default="")
+    quoted_at = models.DateField(null=True, blank=True)
+    source_document = models.CharField(max_length=500, blank=True, default="")
+    justification = models.TextField(blank=True, default="")
+
+    updated_by_user_id = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "budget_input_substitution"
+        ordering = ["group", "sicro_code"]
+        constraints = [
+            models.UniqueConstraint(fields=["budget", "sicro_code"], name="unique_budget_substituted_item"),
+            models.UniqueConstraint(fields=["budget", "code"], name="unique_budget_substitute_code"),
+        ]
+
+    def clean(self):
+        if self.group == self.Group.EQUIPMENT:
+            if self.productive_value is None or self.unproductive_value is None:
+                raise ValidationError(
+                    {"productive_value": "Equipamento: informe os custos horários produtivo e improdutivo."}
+                )
+        elif self.value is None:
+            raise ValidationError({"value": "Informe o valor cotado."})
+        if self.code == self.sicro_code:
+            raise ValidationError({"code": "O código do insumo novo precisa ser diferente do item do SICRO."})
+
+    def __str__(self):
+        return f"{self.sicro_code} → {self.code}"

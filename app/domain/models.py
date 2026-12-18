@@ -43,12 +43,18 @@ class InputValueInput:
     own: bool = False
     group: str | None = None
     unit: str | None = None
+    # Cotações: insumo novo que substitui este item do SICRO; a linha do
+    # cálculo mostra o código e a descrição dele.
+    substitute_code: str | None = None
+    substitute_description: str | None = None
 
     def engine_data(self) -> dict:
         """Formato do composition-engine (input_values)."""
         data = {"code": self.code, "value": str(self.value), "classification": self.classification or None}
         if self.own:
             data.update(own=True, group=self.group, unit=self.unit)
+        if self.substitute_code:
+            data.update(substitute_code=self.substitute_code, substitute_description=self.substitute_description)
         return data
 
 

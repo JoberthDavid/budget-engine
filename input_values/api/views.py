@@ -187,6 +187,11 @@ def budget_input_values(request, budget_id):
             {"detail": f"O insumo {code} já tem valor neste orçamento: altere-o."},
             status=status.HTTP_409_CONFLICT,
         )
+    if budget.input_substitutions.filter(sicro_code=code).exists():
+        return Response(
+            {"detail": f"O insumo {code} é substituído por uma cotação neste orçamento (Cotações)."},
+            status=status.HTTP_409_CONFLICT,
+        )
 
     item = BudgetInputValue(
         budget=budget,
@@ -313,6 +318,11 @@ def budget_input_value_from_quotation(request, budget_id):
         value = convert(link.unit_price_snapshot, link.unit_conversion_factor_snapshot)
     value = value.quantize(VALUE_PLACES, rounding=ROUND_HALF_UP)
 
+    if budget.input_substitutions.filter(sicro_code=code).exists():
+        return Response(
+            {"detail": f"O material {code} é substituído por uma cotação neste orçamento (Cotações)."},
+            status=status.HTTP_409_CONFLICT,
+        )
     item = budget.input_values.filter(code=code, classification="").first()
     created = item is None
     if created:

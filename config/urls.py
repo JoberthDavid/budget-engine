@@ -50,6 +50,7 @@ from own_items.api.views import (
     project_own_item_price,
     project_own_item_prices,
 )
+from input_values.api.substitution_views import budget_input_substitutions, input_substitution_detail
 from input_values.api.structure_views import budget_composition_structures, composition_structure_detail
 from input_values.api.views import (
     budget_input_value_from_quotation,
@@ -141,6 +142,16 @@ urlpatterns = [
         name="budget-input-value-from-quotation",
     ),
     path("input-values/<int:input_value_id>", input_value_detail, name="input-value-detail"),
+    path(
+        "budgets/<int:budget_id>/input-substitutions",
+        budget_input_substitutions,
+        name="budget-input-substitutions",
+    ),
+    path(
+        "input-substitutions/<int:substitution_id>",
+        input_substitution_detail,
+        name="input-substitution-detail",
+    ),
     path("own-items", own_items, name="own-items"),
     path("own-items/next-code", own_item_next_code, name="own-item-next-code"),
     path("own-items/<int:own_item_id>", own_item_detail, name="own-item-detail"),

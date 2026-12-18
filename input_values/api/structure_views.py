@@ -150,6 +150,11 @@ def budget_composition_structures(request, budget_id):
             {"detail": f"A composição {code} já tem estrutura neste orçamento.", "id": existing.pk},
             status=status.HTTP_409_CONFLICT,
         )
+    if budget.input_substitutions.filter(sicro_code=code).exists():
+        return Response(
+            {"detail": f"A composição {code} é substituída por uma cotação neste orçamento (Cotações)."},
+            status=status.HTTP_409_CONFLICT,
+        )
     try:
         sicro = structures.get_composition_source().structure(code, base.isoformat())
     except PricebookError as exc:

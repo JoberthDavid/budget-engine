@@ -74,19 +74,32 @@ def budget_composition_structures(budget: Budget) -> tuple[CompositionStructureI
     """Estruturas de composição gravadas no orçamento (13, passo 2) e as
     composições próprias que ele usa (UC-19), estas em qualquer data-base."""
     from input_values.structures import engine_payload
+    from input_values.substitutions import structure_payloads, substituted_codes, substitutions
     from own_items.compositions import ANY_BASE_DATE, budget_compositions, is_complete, structure_payload
 
-    return tuple(
-        CompositionStructureInput(
-            code=structure.code,
-            reference_base_date=structure.reference_base_date.isoformat(),
-            payload=engine_payload(structure),
+    rows = substitutions(budget)
+    # Cotações: a auxiliar substituída vale com preço fechado em qualquer
+    # data-base, no lugar de estruturas gravadas ou copiadas na finalização.
+    replaced = substituted_codes(rows)
+    return (
+        tuple(
+            CompositionStructureInput(
+                code=structure.code,
+                reference_base_date=structure.reference_base_date.isoformat(),
+                payload=engine_payload(structure),
+            )
+            for structure in budget.composition_structures.prefetch_related("items")
+            if structure.code not in replaced
         )
-        for structure in budget.composition_structures.prefetch_related("items")
-    ) + tuple(
-        CompositionStructureInput(code=item.code, reference_base_date=ANY_BASE_DATE, payload=structure_payload(item))
-        for item in budget_compositions(budget)
-        if is_complete(item)
+        + tuple(
+            CompositionStructureInput(code=item.code, reference_base_date=ANY_BASE_DATE, payload=structure_payload(item))
+            for item in budget_compositions(budget)
+            if is_complete(item) and item.code not in replaced
+        )
+        + tuple(
+            CompositionStructureInput(code=payload["generic_item"], reference_base_date=ANY_BASE_DATE, payload=payload)
+            for payload in structure_payloads(rows)
+        )
     )
 
 
