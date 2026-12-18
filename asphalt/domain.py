@@ -16,6 +16,8 @@ preço posto na obra. Cálculo puro, sem Django.
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -50,6 +52,9 @@ class OriginRecord:
     # Códigos SICRO que a origem fornece; vazio = todos.
     material_codes: tuple[str, ...]
     active: bool
+    kind: str = ""
+    latitude: Decimal | None = None
+    longitude: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,9 @@ class Origin:
     # Códigos SICRO que a origem fornece; vazio = todos.
     material_codes: tuple[str, ...]
     km: dict[str, Decimal]
+    kind: str = ""
+    latitude: Decimal | None = None
+    longitude: Decimal | None = None
 
     def supplies(self, code: str) -> bool:
         return not self.material_codes or code in self.material_codes
@@ -208,3 +216,29 @@ def adopt(results: list[OriginResult]) -> None:
         return
     best = min(candidates, key=lambda item: (item.delivered_price, item.origin.id))
     best.adopted = True
+
+
+# ----------------------------------------------------------------------
+# Sugestão de km pelas coordenadas
+# ----------------------------------------------------------------------
+
+EARTH_RADIUS_KM = 6371.0088
+
+
+def straight_km(lat1, lon1, lat2, lon2) -> Decimal:
+    """Distância em linha reta (círculo máximo, haversine), em km, 1 casa."""
+    phi1, phi2 = math.radians(float(lat1)), math.radians(float(lat2))
+    dphi = phi2 - phi1
+    dlambda = math.radians(float(lon2) - float(lon1))
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    km = 2 * EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+    return Decimal(str(round(km, 1)))
+
+
+def suggested_km(origin: Origin, destination: tuple | None, factor: Decimal) -> tuple[Decimal | None, Decimal | None]:
+    """(linha reta, sugerido = linha reta × fator de sinuosidade); None sem coordenadas."""
+    if destination is None or origin.latitude is None or origin.longitude is None:
+        return None, None
+    straight = straight_km(origin.latitude, origin.longitude, *destination)
+    return straight, (straight * factor).quantize(Decimal("0.1"))
+

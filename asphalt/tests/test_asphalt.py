@@ -284,6 +284,57 @@ class AsphaltAPITests(QuotationAPITestBase):
         self.assertEqual(response.status_code, 502)
 
 
+    # Sugestão dos km pelas coordenadas da obra e da origem (refinarias importadas).
+    def test_sugere_km_pelas_coordenadas_e_fator(self):
+        from dataclasses import replace
+
+        refinery = replace(REFINERY, kind="refinaria", latitude=D("-19.977100"), longitude=D("-44.095700"))
+        self.asphalt.origins_table[0] = refinery
+        body = self.client.get(self.url()).json()
+        regap = next(item for item in body["origins"] if item["id"] == REFINERY.id)
+        self.assertIsNone(regap["suggested_km"])
+        self.assertIn("coordenadas da obra", " ".join(body["messages"]))
+
+        # Obra em Belo Horizonte (Praça Sete): ~22 km em linha reta da REGAP.
+        body = self.client.patch(self.url(), {
+            "destination_latitude": "-19.919100", "destination_longitude": "-43.938600",
+        }, format="json").json()
+        self.assertEqual(body["config"]["route_factor"], "1.30")
+        regap = next(item for item in body["origins"] if item["id"] == REFINERY.id)
+        self.assertEqual((regap["kind"], regap["latitude"]), ("refinaria", "-19.977100"))
+        self.assertEqual(regap["straight_km"], "17.6")
+        self.assertEqual(regap["suggested_km"], "22.9")
+        self.assertNotIn("coordenadas da obra", " ".join(body["messages"]))
+        # Distribuidora sem coordenadas: sem sugestão.
+        other = next(item for item in body["origins"] if item["id"] == DISTRIBUTOR.id)
+        self.assertIsNone(other["suggested_km"])
+
+        body = self.client.patch(self.url(), {"route_factor": "1.5"}, format="json").json()
+        regap = next(item for item in body["origins"] if item["id"] == REFINERY.id)
+        self.assertEqual(regap["suggested_km"], "26.4")
+        # A sugestão não grava rota.
+        self.assertFalse(AsphaltOriginRoute.objects.exists())
+
+    def test_coordenadas_da_obra_validadas(self):
+        bad = self.client.patch(self.url(), {"destination_latitude": "-19.9"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("juntas", str(bad.json()))
+        self.assertEqual(self.client.patch(self.url(), {"route_factor": "0.9"}, format="json").status_code, 400)
+        cleared = self.client.patch(
+            self.url(), {"destination_latitude": None, "destination_longitude": None}, format="json"
+        )
+        self.assertIsNone(cleared.json()["config"]["destination_latitude"])
+
+
+class StraightKmTests(SimpleTestCase):
+    def test_haversine(self):
+        from asphalt.domain import straight_km
+
+        # Brasília → Goiânia: ~178 km em linha reta.
+        self.assertEqual(straight_km(D("-15.7939"), D("-47.8828"), D("-16.6869"), D("-49.2648")), D("177.8"))
+        self.assertEqual(straight_km(0, 0, 0, 0), D("0.0"))
+
+
 class AdapterTests(SimpleTestCase):
     def test_origens_do_pricebook(self):
         from asphalt.adapters import ORIGINS_PATH, PricebookAsphaltAdapter
@@ -294,6 +345,11 @@ class AdapterTests(SimpleTestCase):
         with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows) as reader:
             self.assertEqual(adapter.origins(), [OriginRecord(5, "REGAP", "Betim", "MG", ("M0104",), False)])
         self.assertEqual(reader.call_args.args[0], ORIGINS_PATH)
+
+        rows[0].update(kind="refinaria", latitude="-19.977100", longitude="-44.095700")
+        with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows):
+            record = adapter.origins()[0]
+        self.assertEqual((record.kind, record.latitude, record.longitude), ("refinaria", D("-19.977100"), D("-44.095700")))
 
     def test_ultimo_preco_da_uf_e_regiao_quando_falta(self):
         from asphalt.adapters import PricebookAsphaltAdapter, months_back

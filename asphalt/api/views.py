@@ -4,7 +4,8 @@ GET   budgets/<id>/asphalt-materials          preço posto na obra de cada
                                               material SICRO com preço da
                                               ANP, por origem, e a adotada
 PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "adjustment_index_id",
-                                               "destination"}
+                                               "destination", "destination_latitude",
+                                               "destination_longitude", "route_factor"}
 PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
       {"routes": [{"origin_id": 3, "km_ln": "0", "km_rp": "12",
                    "km_pv": "180.5", "km_fo": "0"}]}
@@ -19,6 +20,11 @@ Por material e origem (asphalt/domain.py):
     preço com tributos + frete com tributos             = posto na obra
 
 Adotada: a origem de menor preço posto na obra entre as que têm distância.
+
+Sugestão de km: com as coordenadas da obra e as da origem (refinarias
+importadas de shapefile), straight_km = distância em linha reta
+(haversine) e suggested_km = straight_km × fator de sinuosidade (1,30 por
+padrão). É só sugestão: os km que valem são os gravados nas rotas.
 As origens (refinarias e distribuidoras) e o ICMS por UF são cadastrados no
 admin do pricebook-engine; as rotas guardam o id da origem de lá. Todas as respostas devolvem a tela
 atualizada. Orçamento finalizado não muda (409).
@@ -42,7 +48,7 @@ from app.api.budget_permissions import _MethodScope
 from app.models import Budget
 from asphalt import application
 from asphalt.application import build_report, get_config
-from asphalt.domain import VIAS
+from asphalt.domain import VIAS, suggested_km
 from asphalt.models import AsphaltOriginRoute
 from bdi.models import BudgetBDI
 from quotations.domain.sicro import PricebookError
@@ -65,6 +71,28 @@ class ConfigSerializer(serializers.Serializer):
     budget_bdi_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     adjustment_index_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     destination = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    destination_latitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"),
+        required=False, allow_null=True,
+    )
+    destination_longitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, min_value=Decimal("-180"), max_value=Decimal("180"),
+        required=False, allow_null=True,
+    )
+    route_factor = serializers.DecimalField(
+        max_digits=4, decimal_places=2, min_value=Decimal("1"), max_value=Decimal("3"), required=False
+    )
+
+    def validate(self, attrs):
+        has_lat = "destination_latitude" in attrs
+        has_lon = "destination_longitude" in attrs
+        if has_lat != has_lon or (
+            has_lat and (attrs["destination_latitude"] is None) != (attrs["destination_longitude"] is None)
+        ):
+            raise serializers.ValidationError(
+                {"destination_latitude": ["Informe latitude e longitude da obra juntas."]}
+            )
+        return attrs
 
 
 class RouteSerializer(serializers.Serializer):
@@ -87,10 +115,22 @@ def _date(value):
     return None if value is None else value.isoformat()
 
 
-def _origin(origin) -> dict:
+def _destination(config):
+    if config.destination_latitude is None or config.destination_longitude is None:
+        return None
+    return config.destination_latitude, config.destination_longitude
+
+
+def _origin(origin, destination=None, factor=Decimal("1.30")) -> dict:
+    straight, suggested = suggested_km(origin, destination, factor)
     return {
         "id": origin.id,
         "name": origin.name,
+        "kind": origin.kind,
+        "latitude": _text(origin.latitude),
+        "longitude": _text(origin.longitude),
+        "straight_km": _text(straight),
+        "suggested_km": _text(suggested),
         "municipality": origin.municipality,
         "uf": origin.uf,
         "material_codes": list(origin.material_codes),
@@ -141,6 +181,9 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
             "budget_bdi_id": report.config.budget_bdi_id,
             "adjustment_index_id": report.config.adjustment_index_id,
             "destination": report.config.destination,
+            "destination_latitude": _text(report.config.destination_latitude),
+            "destination_longitude": _text(report.config.destination_longitude),
+            "route_factor": _text(report.config.route_factor),
         },
         "bdi": None if report.bdi is None else {
             "budget_bdi_id": report.bdi.budget_bdi_id,
@@ -154,7 +197,9 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
             "name": report.series.name,
             "label": report.series.label,
         },
-        "origins": [_origin(origin) for origin in report.origins],
+        "origins": [
+            _origin(origin, _destination(report.config), report.config.route_factor) for origin in report.origins
+        ],
         "materials": [
             {
                 "code": material.material.code,
@@ -166,9 +211,16 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
             }
             for material in report.materials
         ],
-        "messages": report.messages,
+        "messages": report.messages + _suggestion_messages(report),
     }
     return Response(data, status=http_status)
+
+
+def _suggestion_messages(report) -> list[str]:
+    with_coordinates = any(origin.latitude is not None for origin in report.origins)
+    if with_coordinates and _destination(report.config) is None:
+        return ["Informe as coordenadas da obra para sugerir os km até as origens com coordenadas (refinarias)."]
+    return []
 
 
 def _finalized(budget: Budget) -> Response | None:
@@ -203,6 +255,11 @@ def budget_asphalt_materials(request, budget_id: int):
         config.adjustment_index_id = data["adjustment_index_id"]
     if "destination" in data:
         config.destination = data["destination"]
+    if "destination_latitude" in data:
+        config.destination_latitude = data["destination_latitude"]
+        config.destination_longitude = data["destination_longitude"]
+    if "route_factor" in data:
+        config.route_factor = data["route_factor"]
     config.save()
     return _response(budget)
 

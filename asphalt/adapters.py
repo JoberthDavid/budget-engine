@@ -52,6 +52,9 @@ class PricebookAsphaltAdapter(_PricebookReader):
                     uf=str(row["uf"]).upper(),
                     material_codes=tuple(str(code).upper() for code in row.get("material_codes") or []),
                     active=bool(row.get("active", True)),
+                    kind=row.get("kind") or "",
+                    latitude=_decimal_or_none(row.get("latitude")),
+                    longitude=_decimal_or_none(row.get("longitude")),
                 )
                 for row in rows
             ]
@@ -121,3 +124,11 @@ class PricebookAsphaltAdapter(_PricebookReader):
             for code, price in self._latest("RG", region, target).items():
                 found.setdefault(code, price)
         return found
+
+
+def _decimal_or_none(value):
+    """Coordenada do pricebook (texto ou número); ausente = None."""
+    if value in (None, ""):
+        return None
+    return Decimal(str(value))
+

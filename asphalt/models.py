@@ -4,7 +4,8 @@ As refinarias e distribuidoras são cadastradas no pricebook-engine (app
 anp, /origens-asfalticas/), junto dos preços da ANP e do ICMS por UF.
 
 - AsphaltBudgetConfig: por orçamento, o BDI dos materiais asfálticos, a
-  série do reajuste e o destino.
+  série do reajuste, o destino e as coordenadas da obra com o fator de
+  sinuosidade (sugestão dos km pelas coordenadas das origens).
 - AsphaltOriginRoute: por orçamento e origem (id do pricebook-engine), os
   km por tipo de via até a obra.
 
@@ -13,7 +14,9 @@ são gravados aqui: saem do pricebook-engine e do composition-engine a cada
 consulta.
 """
 
-from django.core.validators import MinValueValidator
+from decimal import Decimal
+
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from app.models import Budget
@@ -31,6 +34,16 @@ class AsphaltBudgetConfig(models.Model):
     # Série de índices do pricebook-engine; vazio = IGP-DI.
     adjustment_index_id = models.PositiveIntegerField(null=True, blank=True)
     destination = models.CharField(max_length=200, blank=True, default="")
+    # Coordenadas da obra (graus, SIRGAS 2000/WGS 84) e o fator de
+    # sinuosidade: km sugerido = distância em linha reta × fator.
+    destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    route_factor = models.DecimalField(
+        max_digits=4,
+        decimal_places=2,
+        default=Decimal("1.30"),
+        validators=[MinValueValidator(Decimal("1.00")), MaxValueValidator(Decimal("3.00"))],
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

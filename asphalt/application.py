@@ -97,6 +97,9 @@ def budget_origins(budget: Budget, records: list[OriginRecord], messages: list[s
                 uf=record.uf,
                 material_codes=record.material_codes,
                 km=route.km() if route else {via: Decimal(0) for via in VIAS},
+                kind=record.kind,
+                latitude=record.latitude,
+                longitude=record.longitude,
             )
         )
     known = {record.id for record in records}
