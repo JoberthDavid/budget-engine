@@ -345,9 +345,13 @@ def composition_price(result: MaterialResult) -> CompositionPrice:
     ]
     if not priced:
         reasons = sorted({item.error for item in result.origins if item.error})
-        return CompositionPrice(
-            code, None, error="; ".join(reasons) or "nenhuma origem com preço da ANP e ICMS"
-        )
+        if not reasons:
+            error = "nenhuma origem com preço da ANP e ICMS"
+        elif len(reasons) == 1:
+            error = reasons[0]
+        else:
+            error = f"{reasons[0]} (e mais {len(reasons) - 1} origem(ns) sem preço)"
+        return CompositionPrice(code, None, error=error)
     adopted = result.adopted
     chosen = adopted if adopted in priced else min(
         priced, key=lambda item: (taxed(item.adjusted_price, item.icms, Decimal(1)), item.origin.id)
