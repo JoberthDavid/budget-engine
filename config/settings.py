@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     "transports.apps.TransportsConfig",
     "asphalt.apps.AsphaltConfig",
     "mobilization.apps.MobilizationConfig",
+    "fit.apps.FitConfig",
 ]
 
 MIDDLEWARE = [

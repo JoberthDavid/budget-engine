@@ -88,6 +88,8 @@ class ServiceItemResultResponseSerializer(serializers.Serializer):
     total_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
     unit_price = serializers.DecimalField(max_digits=None, decimal_places=None)
     total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
+    # UC-9: FIT aplicado às composições do serviço (fração; 0 sem FIT).
+    fit_percentage = serializers.DecimalField(max_digits=None, decimal_places=None)
     compositions = CompositionResultResponseSerializer(many=True)
 
 

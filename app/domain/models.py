@@ -25,6 +25,9 @@ class ServiceItemInput:
     unit: str
     quantity: Decimal
     compositions: tuple[CompositionItemInput, ...]
+    # UC-9: FIT do orçamento (fração) quando o serviço sofre interferência
+    # do tráfego; 0 = cálculo de referência.
+    fit_percentage: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,8 @@ class ServiceItemResult:
     compositions: tuple[CompositionResult, ...]
     unit_price: Decimal | None = None
     total_price: Decimal | None = None
+    # FIT aplicado às composições do serviço (fração).
+    fit_percentage: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)

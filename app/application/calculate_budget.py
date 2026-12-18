@@ -29,6 +29,10 @@ class CalculateBudget:
             [BudgetCalculationRequest],
             tuple[dict[tuple[str, str, str], Decimal], list[ValidationIssue]],
         ] | None = None,
+        fit_percentages: Callable[
+            [BudgetCalculationRequest],
+            tuple[dict[str, Decimal], list[ValidationIssue]],
+        ] | None = None,
     ) -> None:
         self._composition_calculator = composition_calculator
         # Sem provedor (testes antigos, chamadas sem orçamento gravado),
@@ -37,6 +41,9 @@ class CalculateBudget:
         # UC-10: custo do transporte por unidade de cada composição
         # (serviço, composição, data-base); sem ele, nada de transporte.
         self._transport_costs = transport_costs
+        # UC-9: FIT de cada serviço (id do serviço -> fração); sem ele,
+        # nenhum serviço tem FIT.
+        self._fit_percentages = fit_percentages
 
     def execute(
         self, request: BudgetCalculationRequest
@@ -47,6 +54,7 @@ class CalculateBudget:
 
         issues.extend(_reference_date_conflicts(request))
         request = self._with_transports(request, issues)
+        request = self._with_fit(request, issues)
         bdis = self._load_bdis(request, issues)
 
         for service in request.services:
@@ -62,6 +70,11 @@ class CalculateBudget:
                         composition_id=item.composition_id,
                         reference_base_date=item.reference_base_date,
                         overrides=request.overrides,
+                        **(
+                            {"fit_percentage": service.fit_percentage}
+                            if service.fit_percentage
+                            else {}
+                        ),
                     )
                 except NotImplementedError:
                     raise
@@ -147,6 +160,7 @@ class CalculateBudget:
                     compositions=tuple(composition_results),
                     unit_price=unit_price,
                     total_price=service_price,
+                    fit_percentage=service.fit_percentage,
                 )
             )
 
@@ -197,6 +211,30 @@ class CalculateBudget:
                         )
                         for item in service.compositions
                     ),
+                )
+                for service in request.services
+            ),
+        )
+
+    def _with_fit(
+        self,
+        request: BudgetCalculationRequest,
+        issues: list[ValidationIssue],
+    ) -> BudgetCalculationRequest:
+        if self._fit_percentages is None:
+            return request
+
+        percentages, fit_issues = self._fit_percentages(request)
+        issues.extend(fit_issues)
+        if not percentages:
+            return request
+
+        return replace(
+            request,
+            services=tuple(
+                replace(
+                    service,
+                    fit_percentage=percentages.get(str(service.id), service.fit_percentage),
                 )
                 for service in request.services
             ),

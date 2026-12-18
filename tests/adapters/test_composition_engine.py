@@ -227,3 +227,17 @@ def test_valorizar_insumos_traduz_o_404_da_composicao():
 
     with pytest.raises(CompositionNotFoundError, match="9999999"):
         adapter.value_inputs(**{**INPUTS_CONTEXT, "composition_id": "9999999"})
+
+
+def test_adapter_envia_o_fit_quando_ha():
+    """UC-9: o FIT vai como fit_percentage (fração) para o gateway."""
+    adapter, session = _adapter(
+        _response(
+            200,
+            {"composition_id": "1416201", "reference_base_date": "2023-07-01", "unit_cost": "0.18"},
+        )
+    )
+
+    adapter.calculate(**CALCULATION, fit_percentage=Decimal("0.0193"))
+
+    assert session.post.call_args.kwargs["json"]["fit_percentage"] == "0.0193"

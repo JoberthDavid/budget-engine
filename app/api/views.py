@@ -18,12 +18,14 @@ from security.permissions import HasScope
 
 @lru_cache(maxsize=1)
 def get_calculate_budget() -> CalculateBudget:
+    from fit.application import fit_percentages
     from transports.application import EmbeddedTransportCosts
 
     return CalculateBudget(
         CompositionEngineAdapter(),
         DjangoBDIProvider(),
         transport_costs=EmbeddedTransportCosts.default(),
+        fit_percentages=fit_percentages,
     )
 
 
@@ -85,6 +87,7 @@ def calculate_budget(request):
                     "total_cost": service.total_cost,
                     "unit_price": _or(service.unit_price, service.unit_cost),
                     "total_price": _or(service.total_price, service.total_cost),
+                    "fit_percentage": service.fit_percentage,
                     "compositions": [
                         {
                             "composition_id": composition.composition_id,

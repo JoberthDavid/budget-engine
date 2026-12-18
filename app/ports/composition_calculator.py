@@ -24,7 +24,9 @@ class CompositionCalculatorPort:
         composition_id: str,
         reference_base_date: str,
         overrides: dict,
+        fit_percentage: Decimal = Decimal("0"),
     ) -> CalculatedComposition:
+        """fit_percentage: FIT do orçamento em fração (UC-9); 0 = sem FIT."""
         raise NotImplementedError
     
 
