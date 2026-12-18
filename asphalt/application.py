@@ -197,7 +197,8 @@ def build_report(budget: Budget) -> AsphaltReport:
     if not origins:
         messages.append(
             "Cadastre as refinarias e distribuidoras no admin do pricebook-engine "
-            "(Origens: refinarias e distribuidoras)."
+            "(Origens: refinarias e distribuidoras), uma a uma ou pelo botão "
+            "Importar shapefile (.zip da ANP)."
         )
 
     try:
