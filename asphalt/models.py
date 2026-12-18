@@ -87,3 +87,31 @@ class AsphaltOriginRoute(models.Model):
 
     def __str__(self):
         return f"{self.budget_id}: origem {self.origin_id}"
+
+
+class AsphaltComposition(models.Model):
+    """Composições próprias criadas na tela dos materiais asfálticos.
+
+    Por orçamento e material: a auxiliar com o transporte calculado (as
+    composições de transporte do SICRO por via × km da origem adotada) e a
+    principal (o material + a auxiliar), que vai a um serviço do orçamento
+    com o BDI escolhido. Criar de novo para o mesmo material atualiza a
+    auxiliar com a origem e os km do momento."""
+
+    budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="asphalt_compositions")
+    material_code = models.CharField(max_length=20)
+    auxiliary = models.ForeignKey("own_items.OwnItem", on_delete=models.CASCADE, related_name="+")
+    main = models.ForeignKey("own_items.OwnItem", on_delete=models.CASCADE, related_name="+")
+    # Origem (id do pricebook-engine) e nome dela quando a auxiliar foi montada.
+    origin_id = models.PositiveIntegerField()
+    origin_name = models.CharField(max_length=200, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "asphalt_compositions"
+        constraints = [
+            models.UniqueConstraint(fields=["budget", "material_code"], name="unique_asphalt_composition"),
+        ]
+
+    def __str__(self):
+        return f"{self.budget_id}: {self.material_code}"

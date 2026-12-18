@@ -17,7 +17,7 @@ from app.api.budget_views import (
 from app.api.schedule_views import budget_schedule
 from app.api.views import calculate_budget, health
 from app.api.comment_views import budget_comment_detail, budget_comments
-from asphalt.api.views import budget_asphalt_materials, budget_asphalt_routes
+from asphalt.api.views import budget_asphalt_compositions, budget_asphalt_materials, budget_asphalt_routes
 from bdi.api.views import (
     calculate_bdi_view,
     get_bdi,
@@ -179,6 +179,11 @@ urlpatterns = [
         name="budget-comment-detail",
     ),
     path("budgets/<int:budget_id>/asphalt-materials", budget_asphalt_materials, name="budget-asphalt-materials"),
+    path(
+        "budgets/<int:budget_id>/asphalt-materials/compositions",
+        budget_asphalt_compositions,
+        name="budget-asphalt-compositions",
+    ),
     path(
         "budgets/<int:budget_id>/asphalt-materials/routes",
         budget_asphalt_routes,

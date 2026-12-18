@@ -503,3 +503,96 @@ class AsphaltSubstitutionTests(AsphaltBase):
         self.assertEqual(self.substitute(group="EQ").status_code, 400)
         self.asphalt.materials_table = []
         self.assertEqual(self.substitute().status_code, 400)
+
+
+class AsphaltCompositionTests(AsphaltBase):
+    """Auxiliar com o transporte calculado e principal no serviço."""
+
+    def setUp(self):
+        super().setUp()
+        from app.models import BudgetService
+
+        self.service = BudgetService.objects.create(
+            budget=self.budget, code="S1", description="Fornecimento de CAP", unit="t", quantity=D("100")
+        )
+
+    def create(self, **body):
+        return self.client.post(self.url("/compositions"), {
+            "material_code": "M0104", "factor": "0.05", "budget_bdi_id": self.link.pk,
+            "service_id": self.service.pk, **body,
+        }, format="json")
+
+    def structure(self, code):
+        from own_items.models import OwnItem
+
+        item = OwnItem.objects.get(code=code)
+        return item, [(row.input_group, row.code, row.unit, row.quantity) for row in item.composition_items.all()]
+
+    def test_cria_auxiliar_e_principal_no_servico(self):
+        from own_items.compositions import budget_compositions
+
+        self.configure()
+        response = self.create()
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        created = body["created"]
+        self.assertEqual((created["auxiliary_code"], created["main_code"]), ("PC-0001", "PC-0002"))
+        self.assertTrue(any("Substituir" in message for message in created["warnings"]))
+
+        auxiliary, rows = self.structure("PC-0001")
+        # Origem adotada (Distribuidora, 30 km em rodovia pavimentada).
+        self.assertEqual(auxiliary.description, "Transporte de Cimento asfáltico CAP 50/70 - origem Distribuidora")
+        self.assertEqual((auxiliary.unit, auxiliary.production), ("t", D("1")))
+        self.assertEqual(rows, [("AX", "5914374", "tkm", D("30"))])
+        main, rows = self.structure("PC-0002")
+        self.assertEqual(main.description, "Fornecimento e transporte de Cimento asfáltico CAP 50/70")
+        self.assertEqual(rows, [("MA", "M0104", "t", D("1")), ("AX", "PC-0001", "t", D("1"))])
+
+        composition = self.service.compositions.get()
+        self.assertEqual(
+            (composition.composition_id, composition.factor, composition.budget_bdi_id),
+            ("PC-0002", D("0.05"), self.link.pk),
+        )
+        # O cálculo do orçamento leva as duas estruturas próprias.
+        self.assertEqual({item.code for item in budget_compositions(self.budget)}, {"PC-0001", "PC-0002"})
+
+        cap = body["materials"][0]
+        self.assertEqual(cap["own_composition"]["main_code"], "PC-0002")
+        self.assertEqual(cap["own_composition"]["service_ids"], [self.service.pk])
+        self.assertEqual(cap["own_composition"]["origin_name"], "Distribuidora")
+
+    def test_criar_de_novo_atualiza_o_transporte(self):
+        self.configure()
+        self.assertEqual(self.create().status_code, 201)
+        self.client.put(self.url("/routes"), {"routes": [{"origin_id": self.distributor.id, "km_pv": "40"}]},
+                        format="json")
+        response = self.create(factor="0.06")
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(self.structure("PC-0001")[1], [("AX", "5914374", "tkm", D("40"))])
+        composition = self.service.compositions.get()
+        self.assertEqual(composition.factor, D("0.06"))
+
+    def test_servico_novo(self):
+        self.configure()
+        response = self.create(service_id=None, new_service={"description": "Fornecimento de CAP 50/70", "unit": "t",
+                                                             "quantity": "12"})
+        self.assertEqual(response.status_code, 201, response.content)
+        service = self.budget.services.get(pk=response.json()["created"]["service_id"])
+        self.assertEqual((service.code, service.quantity), ("PC-0002", D("12")))
+        self.assertEqual(service.compositions.get().composition_id, "PC-0002")
+
+    def test_sem_transporte_calculado_recusa(self):
+        response = self.create()
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertIn("nenhuma origem com transporte calculado", response.json()["detail"])
+
+    def test_validacoes(self):
+        from app.models import Budget
+
+        self.configure()
+        self.assertEqual(self.create(budget_bdi_id=99999).status_code, 400)
+        self.assertEqual(self.create(service_id=None).status_code, 400)
+        self.assertEqual(self.create(factor="0").status_code, 400)
+        self.assertEqual(self.create(material_code="M9999").status_code, 400)
+        Budget.objects.filter(pk=self.budget.pk).update(status=Budget.Status.FINALIZED)
+        self.assertEqual(self.create().status_code, 409)

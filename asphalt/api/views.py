@@ -6,6 +6,12 @@ GET   budgets/<id>/asphalt-materials          preço posto na obra de cada
 PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "adjustment_index_id",
                                                "destination", "destination_latitude",
                                                "destination_longitude", "route_factor"}
+POST  budgets/<id>/asphalt-materials/compositions
+      {"material_code", "factor", "budget_bdi_id", e "service_id" ou
+       "new_service": {"code", "description", "unit", "quantity"}}:
+      cria (ou atualiza) a composição auxiliar com o transporte calculado
+      da origem adotada e a principal (material + auxiliar) e põe a
+      principal no serviço com o fator e o BDI (asphalt/compositions.py)
 PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
       {"routes": [{"origin_id": 3, "km_ln": "0", "km_rp": "12",
                    "km_pv": "180.5", "km_fo": "0"}]}
@@ -49,9 +55,11 @@ from app.models import Budget
 from asphalt import application
 from asphalt.application import build_report, composition_price, get_config
 from asphalt.domain import VIAS, suggested_km
-from asphalt.models import AsphaltOriginRoute
+from asphalt import compositions as asphalt_compositions
+from asphalt.models import AsphaltComposition, AsphaltOriginRoute
 from bdi.models import BudgetBDI
 from quotations.domain.sicro import PricebookError
+from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
 
 FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
@@ -64,6 +72,7 @@ class HasBudgetAsphaltScope(_MethodScope):
         "GET": "budgets:budgets:read",
         "PATCH": "budgets:budgets:update",
         "PUT": "budgets:budgets:update",
+        "POST": "budgets:budgets:update",
     }
 
 
@@ -190,8 +199,36 @@ def _composition(material, substitution) -> dict:
     }
 
 
-def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
+def _own_composition(record, used: dict[str, list[int]]) -> dict | None:
+    """Composições próprias criadas para o material nesta tela."""
+    if record is None:
+        return None
+    return {
+        "id": record.pk,
+        "auxiliary_id": record.auxiliary_id,
+        "auxiliary_code": record.auxiliary.code,
+        "auxiliary_description": record.auxiliary.description,
+        "main_id": record.main_id,
+        "main_code": record.main.code,
+        "main_description": record.main.description,
+        "origin_id": record.origin_id,
+        "origin_name": record.origin_name,
+        # Serviços do orçamento (id) em que a principal está.
+        "service_ids": used.get(record.main.code, []),
+    }
+
+
+def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None = None) -> Response:
     report = build_report(budget)
+    records = {
+        row.material_code: row
+        for row in AsphaltComposition.objects.filter(budget=budget).select_related("auxiliary", "main")
+    }
+    used: dict[str, list[int]] = {}
+    for code, service_id in budget.compositions.filter(
+        composition_id__in=[row.main.code for row in records.values()]
+    ).values_list("composition_id", "service_id").order_by("service_id"):
+        used.setdefault(code, []).append(service_id)
     # Substituição do material do SICRO no orçamento (Cotações ou esta tela).
     substitutions = {row.sicro_code: row for row in budget.input_substitutions.filter(group="MA")}
     bdis = BudgetBDI.objects.filter(budget=budget).select_related("bdi").order_by("pk")
@@ -239,11 +276,13 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
                 "adopted_origin_id": material.adopted.origin.id if material.adopted else None,
                 "adopted_price": _text(material.adopted.delivered_price) if material.adopted else None,
                 **_composition(material, substitutions.get(material.material.code)),
+                "own_composition": _own_composition(records.get(material.material.code), used),
                 "origins": [_result(item) for item in material.origins],
             }
             for material in report.materials
         ],
         "messages": report.messages + _suggestion_messages(report),
+        **(extra or {}),
     }
     return Response(data, status=http_status)
 
@@ -335,3 +374,78 @@ def budget_asphalt_routes(request, budget_id: int):
                 budget=budget, origin_id=route["origin_id"], defaults=km
             )
     return _response(budget)
+
+
+class NewServiceSerializer(serializers.Serializer):
+    code = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
+    description = serializers.CharField(max_length=255)
+    unit = serializers.CharField(max_length=20)
+    quantity = serializers.DecimalField(max_digits=20, decimal_places=6, min_value=Decimal("0"),
+                                        required=False, default=Decimal("0"))
+
+
+class CompositionCreateSerializer(serializers.Serializer):
+    material_code = serializers.CharField(max_length=20)
+    factor = serializers.DecimalField(max_digits=20, decimal_places=6)
+    budget_bdi_id = serializers.IntegerField(min_value=1)
+    service_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    new_service = NewServiceSerializer(required=False, allow_null=True)
+
+    def validate_factor(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("O fator precisa ser maior que zero.")
+        return value
+
+    def validate(self, attrs):
+        if bool(attrs.get("service_id")) == bool(attrs.get("new_service")):
+            raise serializers.ValidationError({"service_id": ["Escolha um serviço do orçamento ou crie um novo."]})
+        return attrs
+
+
+@api_view(["POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetAsphaltScope])
+def budget_asphalt_compositions(request, budget_id: int):
+    budget = get_object_or_404(Budget.objects.select_related("project"), pk=budget_id)
+    if (blocked := _finalized(budget)) is not None:
+        return blocked
+    serializer = CompositionCreateSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    if not BudgetBDI.objects.filter(pk=data["budget_bdi_id"], budget=budget).exists():
+        return Response({"budget_bdi_id": ["O BDI informado não pertence a este orçamento."]},
+                        status=status.HTTP_400_BAD_REQUEST)
+    service = None
+    new_service = data.get("new_service")
+    if data.get("service_id"):
+        service = budget.services.filter(pk=data["service_id"]).first()
+        if service is None:
+            return Response({"service_id": ["O serviço informado não pertence a este orçamento."]},
+                            status=status.HTTP_400_BAD_REQUEST)
+    elif budget.quantity_source == Budget.QuantitySource.WORK_PLANS:
+        # A quantidade vem da soma dos planos de trabalho.
+        new_service = {**new_service, "quantity": Decimal("0")}
+    try:
+        created = asphalt_compositions.create(
+            budget,
+            data["material_code"].strip().upper(),
+            service=service,
+            new_service=new_service,
+            factor=data["factor"],
+            budget_bdi_id=data["budget_bdi_id"],
+            user_id=principal(request).user_id,
+        )
+    except PricebookError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+    except asphalt_compositions.AsphaltCompositionError as exc:
+        code = status.HTTP_409_CONFLICT if exc.conflict else status.HTTP_400_BAD_REQUEST
+        return Response({"detail": exc.message}, status=code)
+    record = created.record
+    return _response(budget, status.HTTP_201_CREATED, extra={"created": {
+        "material_code": record.material_code,
+        "auxiliary_code": record.auxiliary.code,
+        "main_code": record.main.code,
+        "service_id": created.service.pk if created.service else None,
+        "budget_composition_id": created.budget_composition.pk if created.budget_composition else None,
+        "warnings": created.warnings,
+    }})
