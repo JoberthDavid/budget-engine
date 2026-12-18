@@ -30,6 +30,8 @@ class BudgetInputValue(models.Model):
     class Source(models.TextChoices):
         MANUAL = "MANUAL", "Informado"
         QUOTATION = "QUOTATION", "Cotação"
+        # 13, passo 3: cópia do SICRO feita ao finalizar; reabrir apaga.
+        FINALIZATION = "FINALIZATION", "Finalização"
 
     budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="input_values")
     code = models.CharField(max_length=20)
@@ -44,7 +46,7 @@ class BudgetInputValue(models.Model):
     # Valor do SICRO quando a linha foi gravada (referência; só material).
     sicro_value = models.DecimalField(max_digits=20, decimal_places=4, null=True, blank=True)
 
-    source = models.CharField(max_length=10, choices=Source.choices, default=Source.MANUAL)
+    source = models.CharField(max_length=12, choices=Source.choices, default=Source.MANUAL)
     budget_quotation = models.ForeignKey(
         "quotations.BudgetQuotation",
         on_delete=models.SET_NULL,
@@ -88,7 +90,13 @@ class BudgetCompositionStructure(models.Model):
     sicro_data guarda a estrutura original, para mostrar o que mudou.
     """
 
+    class Source(models.TextChoices):
+        USER = "USER", "Usuário"
+        # 13, passo 3: cópia do SICRO feita ao finalizar; reabrir apaga.
+        FINALIZATION = "FINALIZATION", "Finalização"
+
     budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="composition_structures")
+    source = models.CharField(max_length=12, choices=Source.choices, default=Source.USER)
     code = models.CharField(max_length=20)
     # Data-base da estrutura (analítico do mês) de onde veio a cópia; o
     # cálculo só a usa nas composições do orçamento com a mesma data-base.
@@ -142,3 +150,37 @@ class BudgetCompositionStructureItem(models.Model):
 
     def __str__(self):
         return f"{self.input_group} {self.code} × {self.quantity}"
+
+
+class BudgetFinalization(models.Model):
+    """Finalização do orçamento (13, passo 3).
+
+    Ao finalizar, o orçamento copia do SICRO todos os valores de insumo e
+    todas as estruturas de composição que o cálculo usa (source
+    FINALIZATION) e guarda o resultado calculado com essas cópias. O
+    finalizado lê o resultado guardado e, onde recalcula (cronograma, curva
+    ABC, detalhe da composição), usa as cópias: mudar o pricebook não muda
+    o finalizado. Reabrir apaga as cópias e este registro; o que o usuário
+    gravou no orçamento fica.
+    """
+
+    budget = models.OneToOneField(Budget, on_delete=models.CASCADE, related_name="finalization")
+    finalized_at = models.DateTimeField(auto_now_add=True)
+    finalized_by_user_id = models.PositiveIntegerField(null=True, blank=True)
+    # Totais calculados antes das cópias (SICRO do dia) e com elas.
+    total_cost_before = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
+    total_cost = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
+    total_price = models.DecimalField(max_digits=20, decimal_places=2, null=True, blank=True)
+    input_values_copied = models.PositiveIntegerField(default=0)
+    structures_copied = models.PositiveIntegerField(default=0)
+    # Itens AX/TF/transporte que o SICRO não tem como composição.
+    missing_structures = models.JSONField(default=list)
+    # Resposta do cálculo do orçamento e de cada plano de trabalho ({id: resposta}).
+    result = models.JSONField(default=dict)
+    plans = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = "budget_finalization"
+
+    def __str__(self):
+        return f"Orçamento {self.budget_id} finalizado em {self.finalized_at:%d/%m/%Y}"

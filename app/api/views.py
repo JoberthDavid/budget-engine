@@ -72,6 +72,13 @@ def calculate_budget(request):
         calculation_request = replace(calculation_request, skip_zero_quantity=True)
     # 13, passos 1 e 2: o orçamento gravado usa os valores de insumo e as
     # estruturas de composição dele.
+    # 13, passo 3: finalizado não recalcula; devolve o resultado guardado.
+    if saved is not None and saved.status == Budget.Status.FINALIZED:
+        from input_values.finalization import stored, summary
+
+        finalized = stored(saved)
+        if finalized is not None and finalized.result:
+            return Response({**finalized.result, "finalization": summary(finalized)})
     if saved is not None:
         from app.api.abc_views import budget_composition_structures, budget_input_values
 

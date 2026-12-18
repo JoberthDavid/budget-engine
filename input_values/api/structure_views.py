@@ -125,9 +125,16 @@ def _finalized():
 def budget_composition_structures(request, budget_id):
     budget = get_object_or_404(Budget, pk=budget_id)
     if request.method == "GET":
-        rows = budget.composition_structures.prefetch_related("items")
+        user_rows = budget.composition_structures.exclude(source=BudgetCompositionStructure.Source.FINALIZATION)
+        copies = budget.composition_structures.filter(source=BudgetCompositionStructure.Source.FINALIZATION)
         return Response(
-            {"budget_id": budget.pk, "budget_status": budget.status, "results": [_summary(row) for row in rows]}
+            {
+                "budget_id": budget.pk,
+                "budget_status": budget.status,
+                "results": [_summary(row) for row in user_rows.prefetch_related("items")],
+                # Cópias da finalização (13, passo 3): só a contagem.
+                "finalization_copies": copies.count(),
+            }
         )
     if budget.status == Budget.Status.FINALIZED:
         return _finalized()

@@ -128,7 +128,13 @@ def _list_data(budget: Budget) -> dict:
     return {
         "budget_id": budget.pk,
         "budget_status": budget.status,
-        "results": [input_value_data(item) for item in budget.input_values.all()],
+        # Cópias da finalização (13, passo 3) não aparecem: só o que o
+        # usuário gravou; finalization_copies diz quantas há.
+        "results": [
+            input_value_data(item)
+            for item in budget.input_values.exclude(source=BudgetInputValue.Source.FINALIZATION)
+        ],
+        "finalization_copies": budget.input_values.filter(source=BudgetInputValue.Source.FINALIZATION).count(),
     }
 
 

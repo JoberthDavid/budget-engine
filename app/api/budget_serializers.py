@@ -232,10 +232,12 @@ PRICE_BASE_FIELDS = (
     "monetary_base_date",
 )
 
-# Transições de status permitidas. FINALIZED não sai mais.
+# Transições de status pelo PATCH. Finalizar e reabrir são feitos por
+# budgets/<id>/finalization (13, passo 3): copiam e apagam os dados do
+# SICRO usados e o resultado guardado.
 STATUS_TRANSITIONS = {
     Budget.Status.DRAFT: {Budget.Status.ACTIVE},
-    Budget.Status.ACTIVE: {Budget.Status.DRAFT, Budget.Status.FINALIZED},
+    Budget.Status.ACTIVE: {Budget.Status.DRAFT},
     Budget.Status.FINALIZED: set(),
 }
 
@@ -285,6 +287,11 @@ class BudgetSerializer(serializers.ModelSerializer):
             return value
 
         current = self.instance.status
+
+        if value == Budget.Status.FINALIZED and current != value:
+            raise serializers.ValidationError(
+                "Finalize pelo budgets/<id>/finalization: a finalização copia os dados do SICRO usados."
+            )
 
         if value != current and value not in STATUS_TRANSITIONS[current]:
             raise serializers.ValidationError(
@@ -411,9 +418,16 @@ class BudgetDetailSerializer(BudgetSerializer):
 
     # Resumo do NER vinculado (detalhes em GET budgets/<id>/ner).
     ner = serializers.SerializerMethodField()
+    # 13, passo 3: data, autor e totais da finalização (null se não finalizado).
+    finalization = serializers.SerializerMethodField()
 
     class Meta(BudgetSerializer.Meta):
-        fields = BudgetSerializer.Meta.fields + ("services", "service_groups", "bdis", "ner")
+        fields = BudgetSerializer.Meta.fields + ("services", "service_groups", "bdis", "ner", "finalization")
+
+    def get_finalization(self, budget):
+        from input_values.finalization import stored, summary
+
+        return summary(stored(budget))
 
     def get_ner(self, budget):
         workload = getattr(budget, "mowing_workload", None)

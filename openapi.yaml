@@ -1158,6 +1158,47 @@ paths:
         '400': {description: Composição fora do SICRO na data-base.}
         '409': {description: Já copiada, ou orçamento finalizado.}
         '502': {description: pricebook-engine indisponível.}
+  /budgets/{budget_id}/finalization:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Finalização do orçamento (13, passo 3)
+      operationId: getBudgetFinalization
+      responses:
+        '200': {description: 'budget_status e finalization (null se não finalizado): data, autor, totais, cópias feitas e planos guardados.'}
+    post:
+      summary: Finaliza o orçamento
+      operationId: finalizeBudget
+      description: >
+        Só orçamento ativo. Copia do SICRO as estruturas de todas as composições
+        da árvore e o valor de todos os insumos usados que o orçamento ainda não
+        tem (source FINALIZATION), calcula com as cópias e guarda o resultado do
+        orçamento e de cada plano. O cálculo do finalizado devolve o guardado;
+        mudar o pricebook não o muda. Finalizar pelo PATCH do status é recusado.
+      responses:
+        '201': {description: Finalizado (mesmo corpo do GET).}
+        '409': {description: 'Orçamento não ativo, ou cálculo com erros (issues).'}
+        '502': {description: pricebook-engine indisponível; nada é gravado.}
+    delete:
+      summary: Reabre o orçamento
+      operationId: reopenBudget
+      description: Apaga as cópias da finalização e o resultado guardado; o orçamento volta a ativo. O que o usuário gravou fica.
+      responses:
+        '200': {description: Reaberto (finalization null).}
+        '409': {description: Orçamento não finalizado.}
+  /budgets/{budget_id}/calculation-data:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Dados do orçamento para o composition-engine
+      operationId: getBudgetCalculationData
+      description: >
+        input_values (code, value, classification) e compositions_by_base_date
+        (estruturas no formato do composition-engine, por data-base de
+        referência), com as cópias da finalização. O detalhe de uma composição
+        do orçamento manda esses dados no corpo do cálculo.
+      responses:
+        '200': {description: 'budget_status, finalization, input_values e compositions_by_base_date.'}
   /composition-structures/{structure_id}:
     parameters:
       - {name: structure_id, in: path, required: true, schema: {type: integer}}

@@ -366,6 +366,13 @@ def work_plan_services(request, plan_id):
 @permission_classes([HasWorkPlanScope])
 def work_plan_calculation(request, plan_id):
     plan = _load_plan(plan_id)
+    # 13, passo 3: plano de orçamento finalizado devolve o resultado guardado.
+    if plan.budget.status == Budget.Status.FINALIZED:
+        from input_values.finalization import stored, summary
+
+        finalized = stored(plan.budget)
+        if finalized is not None and str(plan.pk) in finalized.plans:
+            return Response({**finalized.plans[str(plan.pk)], "finalization": summary(finalized)})
     calculation_id, calculated, issues = get_calculate_budget().execute(application.plan_calculation_request(plan))
     return Response(calculation_response_data(calculation_id, calculated, issues))
 

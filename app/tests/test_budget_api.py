@@ -225,7 +225,11 @@ class BudgetLifecycleTests(BudgetApiTestCase):
             format="json",
         ).json()
         self.set_status(budget["id"], "ACTIVE")
-        self.set_status(budget["id"], "FINALIZED")
+        # Finalizar pelo PATCH é recusado (13, passo 3: só pela finalização).
+        self.assertEqual(
+            self.client.patch(f"/budgets/{budget['id']}", {"status": "FINALIZED"}, format="json").status_code, 400
+        )
+        Budget.objects.filter(pk=budget["id"]).update(status=Budget.Status.FINALIZED)
 
         attempts = [
             self.client.patch(f"/budgets/{budget['id']}", {"description": "x"}, format="json"),
@@ -559,8 +563,7 @@ class BudgetBDILinkTests(BudgetApiTestCase):
 
     def test_finalized_budget_cannot_change_its_bdis(self):
         link = self.link(self.bdi.id).json()
-        self.set_status(self.budget["id"], "ACTIVE")
-        self.set_status(self.budget["id"], "FINALIZED")
+        Budget.objects.filter(pk=self.budget["id"]).update(status=Budget.Status.FINALIZED)
 
         self.assertEqual(self.link(self.other_bdi.id).status_code, 409)
         self.assertEqual(self.client.delete(f"/budget-bdis/{link['id']}").status_code, 409)

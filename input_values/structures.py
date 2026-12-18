@@ -15,6 +15,7 @@ from quotations.adapters.pricebook_prices import _PricebookReader
 from quotations.domain.sicro import PricebookError
 
 COMPOSITIONS_PATH = "/api/integrations/pricebook-engine/buscar-composicoes/"
+STRUCTURE_BATCH = 20
 
 # Lista do formato do pricebook em que fica cada grupo de item.
 LIST_OF_GROUP = {
@@ -38,6 +39,22 @@ class PricebookCompositionAdapter(_PricebookReader):
     def structure(self, code: str, data_base: str) -> dict | None:
         rows = self._rows(COMPOSITIONS_PATH, {"generic_item__code__in": code, "data_base": data_base})
         return next((row for row in rows if str(row.get("generic_item")) == code), None)
+
+    def structures(self, codes, data_base: str) -> dict[str, dict]:
+        """Várias composições de uma vez (finalização), por código."""
+        found: dict[str, dict] = {}
+        unique = sorted(set(codes))
+        for start in range(0, len(unique), STRUCTURE_BATCH):
+            batch = unique[start:start + STRUCTURE_BATCH]
+            rows = self._rows(
+                COMPOSITIONS_PATH,
+                {"generic_item__code__in": ",".join(batch), "data_base": data_base, "limit": str(len(batch) * 2)},
+            )
+            for row in rows:
+                code = str(row.get("generic_item"))
+                if code in batch:
+                    found.setdefault(code, row)
+        return found
 
 
 def get_composition_source():
