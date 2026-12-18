@@ -22,6 +22,14 @@ PUT    projects/<id>/own-item-prices/<item_id>      {"price_date",
                                                     "source"}
 DELETE projects/<id>/own-item-prices/<item_id>      tira o preço
 
+GET    own-items/<id>/structure      composição própria (passo 2): cabeçalho e
+                                     itens, cada um marcado se é próprio
+PUT    own-items/<id>/structure      {"production", "fic", "composition_group",
+                                     "items": [{"input_group", "code",
+                                     "description", "unit", "quantity",
+                                     "input_use"}]}: troca os itens; recusa
+                                     ciclo de auxiliares próprias
+
 Escopos: leitura budgets:budgets:read; gravação budgets:budgets:update.
 O item é do usuário ou da equipe; quem não o vê recebe 404.
 """
@@ -37,7 +45,8 @@ from rest_framework.response import Response
 from app.models import Project
 from input_values.api.views import HasInputValueScope
 from own_items import domain
-from own_items.models import OwnItem, OwnItemPrice
+from own_items import compositions
+from own_items.models import OwnCompositionItem, OwnItem, OwnItemPrice
 from quotations.domain.sicro import PricebookError
 from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
@@ -86,12 +95,24 @@ def price_data(price: OwnItemPrice | None) -> dict | None:
 
 
 def _in_use(item: OwnItem) -> bool:
+    """Tem preço em projeto ou é usado numa estrutura do orçamento, numa
+    composição própria do domínio ou (composição) num serviço."""
+    from app.models import BudgetComposition
     from input_values.models import BudgetCompositionStructureItem
 
     if item.prices.exists():
         return True
+    projects = Project.objects.filter(domain.project_domain_q_for(item))
+    if OwnCompositionItem.objects.filter(
+        code=item.code, composition__in=OwnItem.objects.filter(domain.domain_q(item.team_id, item.owner_user_id))
+    ).exists():
+        return True
+    if item.kind == OwnItem.Kind.COMPOSITION and BudgetComposition.objects.filter(
+        composition_id=item.code, budget__project__in=projects
+    ).exists():
+        return True
     return BudgetCompositionStructureItem.objects.filter(
-        code=item.code, structure__budget__project__in=Project.objects.filter(domain.project_domain_q_for(item))
+        code=item.code, structure__budget__project__in=projects
     ).exists()
 
 
@@ -219,7 +240,7 @@ def own_items(request):
 def own_item_next_code(request):
     kind = request.query_params.get("kind", "")
     if kind not in OwnItem.Kind.values:
-        return _error("kind", "Informe kind: MA, EQ ou MO.")
+        return _error("kind", "Informe kind: MA, EQ, MO ou CO.")
     raw = request.query_params.get("team_id", "")
     owner, error = _domain_of(request, int(raw) if raw.isdigit() else None)
     if error:
@@ -278,7 +299,9 @@ class PriceSerializer(serializers.Serializer):
 
 
 def _project_items(project):
-    return OwnItem.objects.filter(domain.project_domain_q(project))
+    """Insumos próprios do projeto: a composição não tem preço, o custo dela
+    sai dos itens."""
+    return OwnItem.objects.filter(domain.project_domain_q(project)).exclude(kind=OwnItem.Kind.COMPOSITION)
 
 
 @api_view(["GET"])
@@ -330,3 +353,110 @@ def project_own_item_price(request, project_id, own_item_id):
         {**item_data(item), "price": price_data(price)},
         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
+
+
+class CompositionItemSerializer(serializers.Serializer):
+    input_group = serializers.ChoiceField(choices=OwnCompositionItem.GROUPS)
+    code = serializers.CharField(max_length=20)
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    unit = serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
+    quantity = serializers.DecimalField(20, 7, min_value=0)
+    input_use = serializers.DecimalField(9, 6, min_value=0, max_value=1, required=False, allow_null=True)
+    proprietary_item = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if attrs["input_group"] != "EQ":
+            attrs["input_use"] = None
+        elif attrs.get("input_use") is None:
+            raise serializers.ValidationError({"input_use": "Equipamento: informe a utilização produtiva (0 a 1)."})
+        attrs["code"] = domain.normalize_code(attrs["code"])
+        return attrs
+
+
+class CompositionSerializer(serializers.Serializer):
+    production = serializers.DecimalField(20, 7, min_value=0)
+    fic = serializers.DecimalField(20, 7, min_value=0, required=False, default=0)
+    composition_group = serializers.CharField(max_length=10, required=False, allow_blank=True, default="")
+    items = CompositionItemSerializer(many=True)
+
+    def validate_production(self, value):
+        if value <= 0:
+            raise serializers.ValidationError("A produção precisa ser maior que zero.")
+        return value
+
+    def validate_items(self, value):
+        if len(value) > 500:
+            raise serializers.ValidationError("No máximo 500 itens.")
+        return value
+
+
+def _structure_data(item: OwnItem) -> dict:
+    own = {
+        other.code: other
+        for other in OwnItem.objects.filter(domain.domain_q(item.team_id, item.owner_user_id))
+    }
+    return {
+        **item_data(item),
+        "production": _text(item.production),
+        "fic": _text(item.fic),
+        "composition_group": item.composition_group,
+        "items": [
+            {
+                "input_group": row.input_group,
+                "code": row.code,
+                "description": row.description,
+                "unit": row.unit,
+                "quantity": _text(row.quantity),
+                "input_use": _text(row.input_use),
+                "proprietary_item": row.proprietary_item,
+                "own": row.code in own,
+            }
+            for row in item.composition_items.all()
+        ],
+    }
+
+
+@api_view(["GET", "PUT"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasInputValueScope])
+def own_item_structure(request, own_item_id):
+    item = get_object_or_404(_visible(request).filter(kind=OwnItem.Kind.COMPOSITION), pk=own_item_id)
+    if request.method == "GET":
+        return Response(_structure_data(item))
+
+    serializer = CompositionSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    rows = data["items"]
+    same_domain = {
+        other.code: other
+        for other in OwnItem.objects.filter(domain.domain_q(item.team_id, item.owner_user_id)).prefetch_related(
+            "composition_items"
+        )
+    }
+    problems = compositions.item_problems(rows, same_domain)
+    if any(row["code"] == item.code for row in rows):
+        problems.insert(0, f"{item.code} não pode ser auxiliar de si mesma.")
+    if problems:
+        return Response({"items": problems}, status=status.HTTP_400_BAD_REQUEST)
+    composition_map = {code: other for code, other in same_domain.items() if other.kind == OwnItem.Kind.COMPOSITION}
+    path = compositions.cycle_path(
+        item.code, [row["code"] for row in rows if row["input_group"] == "AX"], composition_map
+    )
+    if path:
+        return Response(
+            {"items": [f"Ciclo de auxiliares: {' → '.join(path)}."]}, status=status.HTTP_400_BAD_REQUEST
+        )
+    # Descrição e unidade dos itens próprios vêm do cadastro.
+    for row in rows:
+        own = same_domain.get(row["code"])
+        if own is not None:
+            row["description"], row["unit"] = own.description, own.unit
+    item.production = data["production"]
+    item.fic = data["fic"]
+    item.composition_group = data["composition_group"].strip()
+    item.updated_by_user_id = principal(request).user_id
+    item.save()
+    compositions.replace_items(item, rows)
+    item.refresh_from_db()
+    return Response(_structure_data(item))

@@ -158,6 +158,19 @@ def budget_engine_values(budget, port=None) -> EngineValues:
             structure__budget=budget, code__in=list(by_code)
         ).values_list("code", flat=True)
     )
+    # Composições próprias que o orçamento usa (passo 2): os insumos delas.
+    from own_items.compositions import budget_compositions, is_complete
+
+    for composition in budget_compositions(budget):
+        if not is_complete(composition):
+            result.issues.append(
+                (composition.code, f"{composition.code}: composição própria sem produção; complete a estrutura.")
+            )
+        used |= {
+            row.code
+            for row in composition.composition_items.all()
+            if row.code in by_code and by_code[row.code].kind != OwnItem.Kind.COMPOSITION
+        }
     for code in sorted(used - priced):
         result.issues.append((code, f"{code}: item próprio sem preço no projeto."))
 

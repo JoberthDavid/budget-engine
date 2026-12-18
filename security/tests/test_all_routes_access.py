@@ -81,7 +81,7 @@ class AllRoutesAccessTests(TestCase):
         group = BudgetServiceGroup.objects.create(budget=budget, code="01", description="G")
         plan = WorkPlan.objects.create(budget=budget, name="2026", start_date="2026-01-01", end_date="2026-12-31")
         input_value = BudgetInputValue.objects.create(budget=budget, code="M0001", group="MA", value=1)
-        own_item = OwnItem.objects.create(kind="MA", code="PM-0001", description="x", unit="t", owner_user_id=3)
+        own_item = OwnItem.objects.create(kind="CO", code="PC-0001", description="x", unit="t", owner_user_id=3)
         structure = BudgetCompositionStructure.objects.create(
             budget=budget, code="C1", reference_base_date="2023-07-01", production=1
         )

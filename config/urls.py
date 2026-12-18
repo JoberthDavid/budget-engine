@@ -45,6 +45,7 @@ from input_values.api.finalization_views import budget_calculation_data, budget_
 from own_items.api.views import (
     own_item_detail,
     own_item_next_code,
+    own_item_structure,
     own_items,
     project_own_item_price,
     project_own_item_prices,
@@ -143,6 +144,7 @@ urlpatterns = [
     path("own-items", own_items, name="own-items"),
     path("own-items/next-code", own_item_next_code, name="own-item-next-code"),
     path("own-items/<int:own_item_id>", own_item_detail, name="own-item-detail"),
+    path("own-items/<int:own_item_id>/structure", own_item_structure, name="own-item-structure"),
     path("projects/<int:project_id>/own-item-prices", project_own_item_prices, name="project-own-item-prices"),
     path(
         "projects/<int:project_id>/own-item-prices/<int:own_item_id>",

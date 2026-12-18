@@ -71,8 +71,10 @@ def budget_input_values(budget: Budget) -> tuple[InputValueInput, ...]:
 
 
 def budget_composition_structures(budget: Budget) -> tuple[CompositionStructureInput, ...]:
-    """Estruturas de composição gravadas no orçamento (13, passo 2)."""
+    """Estruturas de composição gravadas no orçamento (13, passo 2) e as
+    composições próprias que ele usa (UC-19), estas em qualquer data-base."""
     from input_values.structures import engine_payload
+    from own_items.compositions import ANY_BASE_DATE, budget_compositions, is_complete, structure_payload
 
     return tuple(
         CompositionStructureInput(
@@ -81,6 +83,10 @@ def budget_composition_structures(budget: Budget) -> tuple[CompositionStructureI
             payload=engine_payload(structure),
         )
         for structure in budget.composition_structures.prefetch_related("items")
+    ) + tuple(
+        CompositionStructureInput(code=item.code, reference_base_date=ANY_BASE_DATE, payload=structure_payload(item))
+        for item in budget_compositions(budget)
+        if is_complete(item)
     )
 
 

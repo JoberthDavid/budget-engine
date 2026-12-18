@@ -18,6 +18,7 @@ class OwnItem(models.Model):
         MATERIAL = "MA", "Material"
         EQUIPMENT = "EQ", "Equipamento"
         LABOR = "MO", "Mão de obra"
+        COMPOSITION = "CO", "Composição"
 
     owner_user_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
     team_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
@@ -30,6 +31,13 @@ class OwnItem(models.Model):
         max_digits=14, decimal_places=6, null=True, blank=True, validators=[MinValueValidator(0)]
     )
     active = models.BooleanField(default=True)
+    # Composição (passo 2): cabeçalho da estrutura; os itens ficam em
+    # OwnCompositionItem. A produção é da equipe, na unidade por hora.
+    production = models.DecimalField(
+        max_digits=20, decimal_places=7, null=True, blank=True, validators=[MinValueValidator(0)]
+    )
+    fic = models.DecimalField(max_digits=20, decimal_places=7, default=0, validators=[MinValueValidator(0)])
+    composition_group = models.CharField(max_length=10, blank=True, default="")
 
     created_by_user_id = models.PositiveIntegerField(null=True, blank=True)
     updated_by_user_id = models.PositiveIntegerField(null=True, blank=True)
@@ -92,3 +100,28 @@ class OwnItemPrice(models.Model):
 
     def __str__(self):
         return f"{self.item.code} em {self.project_id}"
+
+
+class OwnCompositionItem(models.Model):
+    """Item da composição própria: insumo (EQ, MO, MA), auxiliar (AX), tempo
+    fixo (TF) ou transporte (LN, RP, PV, FO), do SICRO ou próprio. Mesmo
+    formato do item da estrutura do orçamento (13.2)."""
+
+    GROUPS = ("EQ", "MO", "MA", "AX", "TF", "LN", "RP", "PV", "FO")
+
+    composition = models.ForeignKey(OwnItem, on_delete=models.CASCADE, related_name="composition_items")
+    position = models.PositiveIntegerField(default=0)
+    input_group = models.CharField(max_length=2, choices=[(group, group) for group in GROUPS])
+    code = models.CharField(max_length=20)
+    description = models.CharField(max_length=500, blank=True, default="")
+    unit = models.CharField(max_length=30, blank=True, default="")
+    quantity = models.DecimalField(max_digits=20, decimal_places=7, validators=[MinValueValidator(0)])
+    input_use = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    proprietary_item = models.CharField(max_length=50, blank=True, default="")
+
+    class Meta:
+        db_table = "own_composition_item"
+        ordering = ["position", "id"]
+
+    def __str__(self):
+        return f"{self.composition.code}: {self.input_group} {self.code} × {self.quantity}"

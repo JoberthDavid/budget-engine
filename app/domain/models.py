@@ -83,9 +83,12 @@ class BudgetCalculationRequest:
     composition_structures: tuple[CompositionStructureInput, ...] = ()
 
     def structures_for(self, reference_base_date: str) -> tuple[dict, ...]:
-        """Estruturas do orçamento que valem numa data-base de referência."""
+        """Estruturas do orçamento que valem numa data-base de referência
+        (as composições próprias, UC-19, valem em todas: data-base "*")."""
         return tuple(
-            item.payload for item in self.composition_structures if item.reference_base_date == reference_base_date
+            item.payload
+            for item in self.composition_structures
+            if item.reference_base_date in (reference_base_date, "*")
         )
 
 @dataclass(frozen=True)

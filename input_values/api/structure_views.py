@@ -192,6 +192,21 @@ def composition_structure_detail(request, structure_id):
             {"items": [f"A composição {structure.code} não pode usar a si mesma."]},
             status=status.HTTP_400_BAD_REQUEST,
         )
+    if items is not None:
+        # UC-19: item próprio só no grupo do tipo dele (composição em AX).
+        from own_items.compositions import item_problems
+        from own_items.models import OwnItem
+        from own_items.domain import project_domain_q
+
+        own = {
+            item.code: item
+            for item in OwnItem.objects.filter(
+                project_domain_q(structure.budget.project), code__in=[row["code"] for row in items]
+            )
+        }
+        problems = item_problems(items, own)
+        if problems:
+            return Response({"items": problems}, status=status.HTTP_400_BAD_REQUEST)
     with transaction.atomic():
         for name in ("production", "fic", "justification"):
             if name in data:

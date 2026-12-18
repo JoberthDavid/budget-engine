@@ -56,6 +56,7 @@ def budget_finalization(request, budget_id):
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasInputValueScope])
 def budget_calculation_data(request, budget_id):
+    from own_items.compositions import budget_compositions, is_complete, structure_payload
     from own_items.pricing import budget_engine_values
 
     budget = get_object_or_404(Budget, pk=budget_id)
@@ -63,6 +64,12 @@ def budget_calculation_data(request, budget_id):
     by_base: dict[str, list[dict]] = {}
     for structure in budget.composition_structures.prefetch_related("items"):
         by_base.setdefault(structure.reference_base_date.isoformat(), []).append(engine_payload(structure))
+    # UC-19: as composições próprias valem em todas as data-bases do orçamento.
+    own = [structure_payload(item) for item in budget_compositions(budget) if is_complete(item)]
+    if own:
+        bases = {item.isoformat() for item in budget.compositions.values_list("reference_base_date", flat=True)}
+        for base in bases | set(by_base):
+            by_base.setdefault(base, []).extend(own)
     return Response(
         {
             **_data(budget),
