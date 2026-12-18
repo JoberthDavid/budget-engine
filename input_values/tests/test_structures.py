@@ -41,7 +41,7 @@ SICRO = {
     "activities": [],
     "transports": [
         {"id": 5, "input_group": "FR", "generic_item": "5914479", "generic_description": "Ferroviário",
-         "unit": "tkm", "input_quantity": "0.0010000"},
+         "unit": "tkm", "input_quantity": "0.0010000", "proprietary_item": "M0798"},
     ],
 }
 
@@ -108,6 +108,8 @@ class StructureApiTests(TestCase):
              ("MA", "M0786", "UNCHANGED"), ("FO", "5914479", "UNCHANGED")],
         )
         self.assertEqual(body["updated_by_user_id"], 7)
+        # Transporte: o item transportado vem com a cópia (UC-19, passo 3).
+        self.assertEqual(body["items"][-1]["proprietary_item"], "M0798")
         self.assertEqual(self.copy().status_code, 409)
 
     def test_composicao_fora_do_sicro_e_pricebook_fora_do_ar(self):

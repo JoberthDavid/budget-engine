@@ -204,6 +204,8 @@ def differences(structure: BudgetCompositionStructure) -> dict:
                 "unit": item.unit,
                 "quantity": decimal_text(item.quantity),
                 "input_use": decimal_text(item.input_use),
+                # Transporte: item transportado (material ou produto de auxiliar).
+                "proprietary_item": item.proprietary_item,
                 "sicro_quantity": None if before is None else decimal_text(before["quantity"]),
                 "sicro_input_use": None if before is None else decimal_text(before["input_use"]),
                 "status": status,
