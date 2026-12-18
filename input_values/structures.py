@@ -127,8 +127,8 @@ def engine_payload(structure: BudgetCompositionStructure) -> dict:
                 "generic_item": item.code,
                 "generic_description": item.description,
                 "unit": item.unit,
-                "input_quantity": str(item.quantity),
-                "input_use": None if item.input_use is None else str(item.input_use),
+                "input_quantity": decimal_text(item.quantity),
+                "input_use": decimal_text(item.input_use),
                 "proprietary_item": item.proprietary_item or None,
             }
         )
@@ -138,14 +138,19 @@ def engine_payload(structure: BudgetCompositionStructure) -> dict:
         "composition_group": structure.composition_group,
         "generic_description": structure.description,
         "unit": structure.unit,
-        "fic": str(structure.fic),
-        "production": str(structure.production),
+        "fic": decimal_text(structure.fic),
+        "production": decimal_text(structure.production),
         **lists,
     }
 
 
 def _key(item: dict) -> tuple[str, str]:
     return item["input_group"], item["code"]
+
+
+def decimal_text(value: Decimal | None) -> str | None:
+    """Decimal em notação fixa: str(Decimal("0E-7")) daria "0E-7"."""
+    return None if value is None else format(value, "f")
 
 
 def differences(structure: BudgetCompositionStructure) -> dict:
@@ -180,10 +185,10 @@ def differences(structure: BudgetCompositionStructure) -> dict:
                 "code": item.code,
                 "description": item.description,
                 "unit": item.unit,
-                "quantity": str(item.quantity),
-                "input_use": None if item.input_use is None else str(item.input_use),
-                "sicro_quantity": None if before is None else str(before["quantity"]),
-                "sicro_input_use": None if before is None or before["input_use"] is None else str(before["input_use"]),
+                "quantity": decimal_text(item.quantity),
+                "input_use": decimal_text(item.input_use),
+                "sicro_quantity": None if before is None else decimal_text(before["quantity"]),
+                "sicro_input_use": None if before is None else decimal_text(before["input_use"]),
                 "status": status,
             }
         )
@@ -193,7 +198,7 @@ def differences(structure: BudgetCompositionStructure) -> dict:
             "code": item["code"],
             "description": item["description"],
             "unit": item["unit"],
-            "sicro_quantity": str(item["quantity"]),
+            "sicro_quantity": decimal_text(item["quantity"]),
         }
         for rest in pending.values()
         for item in rest

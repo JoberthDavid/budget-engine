@@ -12,6 +12,7 @@ from app.application.abc_inputs import value_compositions
 from app.application.calculate_budget import CalculateBudget
 from app.models import Budget, BudgetComposition, BudgetService, Project
 from input_values.models import BudgetCompositionStructure
+from input_values import structures
 from input_values.structures import engine_payload
 from quotations.domain.sicro import PricebookError
 
@@ -98,6 +99,9 @@ class StructureApiTests(TestCase):
         self.assertEqual((body["code"], body["description"], body["unit"]), ("0307731", "Aparelho de apoio", "dm³"))
         self.assertEqual(body["used_by_services"], ["S1"])
         self.assertFalse(body["changed"])
+        # Decimais em notação fixa: str(Decimal("0E-7")) daria "0E-7".
+        self.assertEqual(structures.decimal_text(Decimal("0E-7")), "0.0000000")
+        self.assertEqual(self.client.get(f"/composition-structures/{body['id']}").json()["fic"], "0.0000000")
         self.assertEqual(
             [(item["input_group"], item["code"], item["status"]) for item in body["items"]],
             [("EQ", "E9592", "UNCHANGED"), ("MO", "P9821", "UNCHANGED"), ("MA", "M0798", "UNCHANGED"),
