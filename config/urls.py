@@ -34,15 +34,6 @@ from quotations.api.views import (
 )
 from mobilization.api.views import budget_mobilization
 from fit.api.views import budget_fit
-from annual_plans.api.views import (
-    annual_plan_apply,
-    annual_plan_detail,
-    annual_plan_services,
-    budget_annual_plan,
-    budget_annual_plan_report,
-    budget_annual_plans,
-)
-from app.api.group_views import budget_service_groups, service_group_detail
 from transports.api.views import (
     budget_composition_transport,
     budget_transport_routes,
@@ -111,14 +102,6 @@ urlpatterns = [
     ),
     path("budgets/<int:budget_id>/mobilization", budget_mobilization, name="budget-mobilization"),
     path("budgets/<int:budget_id>/fit", budget_fit, name="budget-fit"),
-    path("budgets/<int:budget_id>/service-groups", budget_service_groups, name="budget-service-groups"),
-    path("service-groups/<int:group_id>", service_group_detail, name="service-group-detail"),
-    path("budgets/<int:budget_id>/annual-plan", budget_annual_plan, name="budget-annual-plan"),
-    path("budgets/<int:budget_id>/annual-plan/report", budget_annual_plan_report, name="budget-annual-plan-report"),
-    path("budgets/<int:budget_id>/annual-plans", budget_annual_plans, name="budget-annual-plans"),
-    path("annual-plans/<int:plan_id>", annual_plan_detail, name="annual-plan-detail"),
-    path("annual-plans/<int:plan_id>/services", annual_plan_services, name="annual-plan-services"),
-    path("annual-plans/<int:plan_id>/apply", annual_plan_apply, name="annual-plan-apply"),
     path("budgets/<int:budget_id>/comments", budget_comments, name="budget-comments"),
     path(
         "budgets/<int:budget_id>/comments/<int:comment_id>",

@@ -89,22 +89,6 @@ def _project_id_for(kwargs: dict, url_name: str | None):
             .values_list("budget__project_id", flat=True)
             .first()
         )
-    if "group_id" in kwargs:
-        from app.models import BudgetServiceGroup
-
-        return (
-            BudgetServiceGroup.objects.filter(pk=kwargs["group_id"])
-            .values_list("budget__project_id", flat=True)
-            .first()
-        )
-    if "plan_id" in kwargs:
-        from annual_plans.models import AnnualWorkPlan
-
-        return (
-            AnnualWorkPlan.objects.filter(pk=kwargs["plan_id"])
-            .values_list("budget__project_id", flat=True)
-            .first()
-        )
     if url_name == "budget-composition-detail" and "composition_id" in kwargs:
         return (
             BudgetComposition.objects.filter(pk=kwargs["composition_id"])

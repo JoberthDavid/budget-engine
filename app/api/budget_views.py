@@ -82,7 +82,6 @@ def _budget_detail_queryset():
         "mowing_workload__location",
     ).prefetch_related(
         "budget_domains",
-        "service_groups",
         Prefetch(
             "services",
             queryset=BudgetService.objects.prefetch_related("compositions"),
@@ -316,7 +315,7 @@ def budget_services(request, budget_id):
     if budget.status == Budget.Status.FINALIZED:
         return _finalized_conflict()
 
-    serializer = BudgetServiceSerializer(data=request.data, context={"budget": budget})
+    serializer = BudgetServiceSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     service = serializer.save(budget=budget)
 
@@ -349,7 +348,6 @@ def service_detail(request, service_id):
         service,
         data=request.data,
         partial=True,
-        context={"budget": service.budget},
     )
     serializer.is_valid(raise_exception=True)
     service = serializer.save()
