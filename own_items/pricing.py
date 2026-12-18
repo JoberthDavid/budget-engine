@@ -175,9 +175,9 @@ def budget_engine_values(budget, port=None) -> EngineValues:
         result.issues.append((code, f"{code}: item próprio sem preço no projeto."))
 
     # Cotações por cima de tudo: o item do SICRO trocado pelo insumo novo.
-    from input_values.substitutions import engine_values, substituted_codes, substitutions
+    from input_values.substitutions import engine_values, priced_substitutions, substituted_codes
 
-    rows = substitutions(budget)
+    rows = priced_substitutions(budget, result.issues)
     replaced = substituted_codes(rows)
     result.values = (
         tuple(item for item in sicro if item.code not in replaced)

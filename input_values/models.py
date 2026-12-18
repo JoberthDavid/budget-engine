@@ -205,8 +205,15 @@ class BudgetInputSubstitution(models.Model):
         LABOR = "MO", "Mão de obra"
         AUXILIARY = "AX", "Atividade auxiliar"
 
+    class Source(models.TextChoices):
+        QUOTATION = "QUOTATION", "Cotação"
+        # Material asfáltico: preço da ANP reajustado + ICMS, recalculado a
+        # cada cálculo pela tela de materiais asfálticos (value fica vazio).
+        ASPHALT = "ASPHALT", "Materiais asfálticos"
+
     budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="input_substitutions")
     group = models.CharField(max_length=2, choices=Group.choices)
+    source = models.CharField(max_length=10, choices=Source.choices, default=Source.QUOTATION)
 
     # Item do SICRO substituído.
     sicro_code = models.CharField(max_length=20)
@@ -244,7 +251,10 @@ class BudgetInputSubstitution(models.Model):
         ]
 
     def clean(self):
-        if self.group == self.Group.EQUIPMENT:
+        if self.source == self.Source.ASPHALT:
+            if self.group != self.Group.MATERIAL:
+                raise ValidationError({"group": "Material asfáltico substitui só material."})
+        elif self.group == self.Group.EQUIPMENT:
             if self.productive_value is None or self.unproductive_value is None:
                 raise ValidationError(
                     {"productive_value": "Equipamento: informe os custos horários produtivo e improdutivo."}

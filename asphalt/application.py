@@ -28,6 +28,7 @@ from asphalt.domain import (
     Transport,
     adopt,
     origin_result,
+    taxed,
 )
 from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from quotations.domain.adjustment import (
@@ -320,3 +321,41 @@ def build_report(budget: Budget) -> AsphaltReport:
             "Sem alíquota de ICMS no pricebook-engine para: " + ", ".join(missing_icms) + "."
         )
     return report
+
+
+@dataclass
+class CompositionPrice:
+    """Preço do material asfáltico nas composições do orçamento: ANP
+    reajustada até a data-base com ICMS por dentro, sem BDI e sem frete (a
+    composição aplica o BDI dela e tem o transporte do material)."""
+
+    code: str
+    price: Decimal | None
+    origin_name: str | None = None
+    error: str | None = None
+
+
+def composition_price(result: MaterialResult) -> CompositionPrice:
+    """Origem adotada (menor preço posto na obra); sem rota cadastrada, a de
+    menor ANP + ICMS."""
+    code = result.material.code
+    priced = [
+        item for item in result.origins
+        if item.adjusted_price is not None and item.icms is not None
+    ]
+    if not priced:
+        reasons = sorted({item.error for item in result.origins if item.error})
+        return CompositionPrice(
+            code, None, error="; ".join(reasons) or "nenhuma origem com preço da ANP e ICMS"
+        )
+    adopted = result.adopted
+    chosen = adopted if adopted in priced else min(
+        priced, key=lambda item: (taxed(item.adjusted_price, item.icms, Decimal(1)), item.origin.id)
+    )
+    return CompositionPrice(code, taxed(chosen.adjusted_price, chosen.icms, Decimal(1)), chosen.origin.name)
+
+
+def composition_prices(budget: Budget) -> tuple[dict[str, CompositionPrice], list[str]]:
+    """Preço de composição de cada material asfáltico (por código SICRO)."""
+    report = build_report(budget)
+    return {item.material.code: composition_price(item) for item in report.materials}, report.messages

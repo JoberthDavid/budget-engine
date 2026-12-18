@@ -47,7 +47,7 @@ from rest_framework.response import Response
 from app.api.budget_permissions import _MethodScope
 from app.models import Budget
 from asphalt import application
-from asphalt.application import build_report, get_config
+from asphalt.application import build_report, composition_price, get_config
 from asphalt.domain import VIAS, suggested_km
 from asphalt.models import AsphaltOriginRoute
 from bdi.models import BudgetBDI
@@ -173,8 +173,27 @@ def _result(item) -> dict:
     }
 
 
+def _composition(material, substitution) -> dict:
+    """Preço do material nas composições (ANP + ICMS, sem BDI e frete) e a
+    substituição do item do SICRO, se houver."""
+    price = composition_price(material)
+    return {
+        "composition_price": _text(price.price),
+        "composition_origin": price.origin_name,
+        "composition_error": price.error,
+        "substitution": None if substitution is None else {
+            "id": substitution.pk,
+            "code": substitution.code,
+            "description": substitution.description,
+            "source": substitution.source,
+        },
+    }
+
+
 def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
     report = build_report(budget)
+    # Substituição do material do SICRO no orçamento (Cotações ou esta tela).
+    substitutions = {row.sicro_code: row for row in budget.input_substitutions.filter(group="MA")}
     bdis = BudgetBDI.objects.filter(budget=budget).select_related("bdi").order_by("pk")
     data = {
         "budget_id": budget.pk,
@@ -219,6 +238,7 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
                 "unit": material.material.unit,
                 "adopted_origin_id": material.adopted.origin.id if material.adopted else None,
                 "adopted_price": _text(material.adopted.delivered_price) if material.adopted else None,
+                **_composition(material, substitutions.get(material.material.code)),
                 "origins": [_result(item) for item in material.origins],
             }
             for material in report.materials

@@ -22,6 +22,37 @@ def substitutions(budget) -> list[BudgetInputSubstitution]:
     return list(budget.input_substitutions.all())
 
 
+def priced_substitutions(budget, issues: list[tuple[str, str]]) -> list[BudgetInputSubstitution]:
+    """As substituições com valor para o cálculo. Material asfáltico: o preço
+    é recalculado agora (ANP reajustada + ICMS, tela de materiais
+    asfálticos); sem preço, o item fica com o valor do SICRO e vira aviso."""
+    rows = substitutions(budget)
+    asphalt = [row for row in rows if row.source == BudgetInputSubstitution.Source.ASPHALT]
+    if not asphalt:
+        return rows
+    from asphalt.application import composition_prices
+    from quotations.domain.sicro import PricebookError
+
+    try:
+        prices, _ = composition_prices(budget)
+    except PricebookError as exc:  # pricebook fora do ar: o cálculo segue com o SICRO
+        prices = {}
+        error = str(exc)
+    else:
+        error = None
+    result = [row for row in rows if row.source != BudgetInputSubstitution.Source.ASPHALT]
+    for row in asphalt:
+        price = prices.get(row.sicro_code)
+        if price is None or price.price is None:
+            reason = error or (price.error if price else "material fora da lista de materiais asfálticos")
+            issues.append((row.sicro_code, f"{row.sicro_code}: sem preço calculado de material asfáltico ({reason}); "
+                                           "usado o valor do SICRO."))
+            continue
+        row.value = price.price
+        result.append(row)
+    return result
+
+
 def substituted_codes(rows: list[BudgetInputSubstitution]) -> set[str]:
     return {row.sicro_code for row in rows}
 

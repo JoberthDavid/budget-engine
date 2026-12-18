@@ -1,7 +1,9 @@
 """Cotações: insumos novos que substituem itens do SICRO no orçamento.
 
 GET    budgets/<id>/input-substitutions        lista (?group=EQ|MA|MO|AX)
-POST   budgets/<id>/input-substitutions        cria
+POST   budgets/<id>/input-substitutions        cria; source=ASPHALT: material
+                                               asfáltico com o preço calculado
+                                               (ANP + ICMS) a cada cálculo
 PATCH  input-substitutions/<id>                altera o insumo novo e os valores
 DELETE input-substitutions/<id>                volta ao item do SICRO
 
@@ -28,6 +30,8 @@ from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
 
 Group = BudgetInputSubstitution.Group
+Source = BudgetInputSubstitution.Source
+VALUE_FIELDS = ("value", "productive_value", "unproductive_value")
 CODE_PREFIX = {"EQ": "CT-EQ", "MA": "CT-MA", "MO": "CT-MO", "AX": "CT-AX"}
 
 
@@ -49,10 +53,12 @@ class SubstitutionSerializer(serializers.Serializer):
 
 class SubstitutionCreateSerializer(SubstitutionSerializer):
     group = serializers.ChoiceField(choices=Group.choices)
+    source = serializers.ChoiceField(choices=Source.choices, default=Source.QUOTATION)
     sicro_code = serializers.CharField(max_length=20)
     sicro_description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
     sicro_unit = serializers.CharField(max_length=30, required=False, allow_blank=True, default="")
-    description = serializers.CharField(max_length=250)
+    # Material asfáltico: vazio, vem da descrição do SICRO.
+    description = serializers.CharField(max_length=250, required=False, allow_blank=True, default="")
 
 
 def _text(value) -> str | None:
@@ -64,6 +70,7 @@ def substitution_data(row: BudgetInputSubstitution) -> dict:
         "id": row.pk,
         "budget_id": row.budget_id,
         "group": row.group,
+        "source": row.source,
         "sicro_code": row.sicro_code,
         "sicro_description": row.sicro_description,
         "sicro_unit": row.sicro_unit,
@@ -112,6 +119,17 @@ def _sicro_composition(budget: Budget, code: str):
     return None, None
 
 
+def _asphalt_material(code: str):
+    """O material asfáltico (código SICRO) no pricebook-engine: (material, erro)."""
+    from asphalt.application import get_asphalt_prices
+
+    try:
+        materials = get_asphalt_prices().materials()
+    except PricebookError as exc:
+        return None, str(exc)
+    return next((item for item in materials if item.code == code), None), None
+
+
 def _conflict(budget: Budget, group: str, code: str):
     if group == Group.AUXILIARY:
         if budget.composition_structures.filter(code=code, source=BudgetCompositionStructure.Source.USER).exists():
@@ -145,6 +163,11 @@ def _apply(row: BudgetInputSubstitution, data: dict) -> None:
         "description", "value", "productive_value", "unproductive_value",
         "supplier", "quoted_at", "source_document", "justification",
     ):
+        # Material asfáltico: o preço é sempre o calculado.
+        if row.source == Source.ASPHALT and name in VALUE_FIELDS:
+            continue
+        if name == "description" and not (data.get(name) or "").strip():
+            continue
         if name in data:
             value = data[name]
             setattr(row, name, value.strip() if isinstance(value, str) and name != "justification" else value)
@@ -186,15 +209,31 @@ def budget_input_substitutions(request, budget_id):
     if conflict:
         return conflict
 
+    source = data["source"]
+    if source == Source.ASPHALT and group != Group.MATERIAL:
+        return _error("group", "Material asfáltico substitui só material (MA).")
+    if source == Source.QUOTATION and not data["description"].strip():
+        return _error("description", "Informe a descrição do insumo novo.")
+
     row = BudgetInputSubstitution(
         budget=budget,
         group=group,
+        source=source,
         sicro_code=sicro_code,
         sicro_description=data["sicro_description"].strip(),
         sicro_unit=data["sicro_unit"].strip(),
         updated_by_user_id=principal(request).user_id,
     )
-    if group == Group.MATERIAL:
+    if source == Source.ASPHALT:
+        material, error = _asphalt_material(sicro_code)
+        if error:
+            return Response({"detail": f"pricebook-engine indisponível: {error}"}, status=status.HTTP_502_BAD_GATEWAY)
+        if material is None:
+            return _error("sicro_code", f"{sicro_code} não é material asfáltico do pricebook-engine.")
+        row.sicro_description = row.sicro_description or material.description
+        row.sicro_unit = row.sicro_unit or material.unit
+        row.description = f"{material.description} (ANP + ICMS)"[:250]
+    elif group == Group.MATERIAL:
         price, error = _sicro_material(budget, sicro_code)
         if price is None and error is None:
             return _error(

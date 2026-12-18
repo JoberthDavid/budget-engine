@@ -155,7 +155,9 @@ def transport(code):
     )
 
 
-class AsphaltAPITests(QuotationAPITestBase):
+class AsphaltBase(QuotationAPITestBase):
+    """Pricebook falso com refinaria, distribuidora, ANP, ICMS e BDI."""
+
     def setUp(self):
         super().setUp()
         self.asphalt = FakeAsphalt()
@@ -189,6 +191,8 @@ class AsphaltAPITests(QuotationAPITestBase):
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()
 
+
+class AsphaltAPITests(AsphaltBase):
     def test_sem_bdi_e_sem_km_pede_o_que_falta(self):
         body = self.client.get(self.url()).json()
         self.assertIsNone(body["config"]["budget_bdi_id"])
@@ -426,3 +430,76 @@ class AdapterTests(SimpleTestCase):
         self.assertEqual(prices["M1946"].locality, "região CO")
         self.assertNotIn("M9999", prices)
 
+
+
+class AsphaltSubstitutionTests(AsphaltBase):
+    """Material asfáltico do SICRO substituído pelo material com o preço
+    calculado (ANP reajustada + ICMS, sem BDI e frete), recalculado a cada
+    cálculo."""
+
+    def substitute(self, **data):
+        return self.client.post(
+            f"/budgets/{self.budget.pk}/input-substitutions",
+            {"group": "MA", "source": "ASPHALT", "sicro_code": "M0104", **data},
+            format="json",
+        )
+
+    def values(self):
+        from app.api.abc_views import budget_calculation_request
+        from app.models import Budget
+
+        request = budget_calculation_request(Budget.objects.get(pk=self.budget.pk))
+        return {item.code: item.engine_data() for item in request.input_values}
+
+    def test_preco_de_composicao_na_tela(self):
+        body = self.client.get(self.url()).json()
+        cap = body["materials"][0]
+        # Sem rota: a origem de menor ANP + ICMS (GO: 3200 ÷ 0,83).
+        self.assertEqual((cap["composition_price"], cap["composition_origin"]), ("3855.4217", "Distribuidora"))
+        self.assertIsNone(cap["substitution"])
+        body = self.configure()
+        cap = body["materials"][0]
+        # Com rota, a adotada (menor posto na obra); sem BDI e sem frete.
+        self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
+        self.assertEqual(cap["composition_price"], "3855.4217")
+
+    def test_substitui_e_o_calculo_usa_o_preco_recalculado(self):
+        response = self.substitute()
+        self.assertEqual(response.status_code, 201, response.content)
+        row = response.json()
+        self.assertEqual(
+            (row["source"], row["code"], row["description"], row["sicro_unit"], row["value"]),
+            ("ASPHALT", "CT-MA-001", "Cimento asfáltico CAP 50/70 (ANP + ICMS)", "t", None),
+        )
+        cap = self.client.get(self.url()).json()["materials"][0]
+        self.assertEqual(cap["substitution"]["code"], "CT-MA-001")
+
+        self.assertEqual(
+            self.values()["M0104"],
+            {"code": "M0104", "value": "3855.4217", "classification": None,
+             "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
+        )
+        # A ANP mudou: o cálculo seguinte já usa o preço novo.
+        self.asphalt.prices_table["GO"]["M0104"] = AnpPrice(month("2023-07"), D("3320"), "GO")
+        self.assertEqual(self.values()["M0104"]["value"], "4000.0000")
+
+        # O valor não se altera à mão.
+        response = self.client.patch(f"/input-substitutions/{row['id']}", {"value": "1"}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIsNone(response.json()["value"])
+
+    def test_sem_preco_fica_o_sicro_com_aviso(self):
+        from app.models import Budget
+        from own_items.pricing import budget_engine_values
+
+        self.assertEqual(self.substitute().status_code, 201)
+        self.asphalt.prices_table = {}
+        result = budget_engine_values(Budget.objects.get(pk=self.budget.pk))
+        self.assertNotIn("M0104", [item.code for item in result.values])
+        self.assertTrue(any("M0104: sem preço calculado" in message for _, message in result.issues))
+
+    def test_validacoes(self):
+        self.assertEqual(self.substitute(sicro_code="M9999").status_code, 400)
+        self.assertEqual(self.substitute(group="EQ").status_code, 400)
+        self.asphalt.materials_table = []
+        self.assertEqual(self.substitute().status_code, 400)
