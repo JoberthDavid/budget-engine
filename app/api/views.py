@@ -87,7 +87,6 @@ def calculate_budget(request):
                     "total_cost": service.total_cost,
                     "unit_price": _or(service.unit_price, service.unit_cost),
                     "total_price": _or(service.total_price, service.total_cost),
-                    "fit_percentage": service.fit_percentage,
                     "compositions": [
                         {
                             "composition_id": composition.composition_id,
@@ -100,6 +99,7 @@ def calculate_budget(request):
                             "unit_price": _or(composition.unit_price, composition.unit_cost),
                             "total_price": _or(composition.total_price, composition.total_cost),
                             "transport_unit_cost": composition.transport_unit_cost,
+                            "fit_percentage": composition.fit_percentage,
                         }
                         for composition in service.compositions
                     ],

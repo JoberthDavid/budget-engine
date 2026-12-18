@@ -31,7 +31,7 @@ class CalculateBudget:
         ] | None = None,
         fit_percentages: Callable[
             [BudgetCalculationRequest],
-            tuple[dict[str, Decimal], list[ValidationIssue]],
+            tuple[dict[tuple[str, str], Decimal], list[ValidationIssue]],
         ] | None = None,
     ) -> None:
         self._composition_calculator = composition_calculator
@@ -41,8 +41,8 @@ class CalculateBudget:
         # UC-10: custo do transporte por unidade de cada composição
         # (serviço, composição, data-base); sem ele, nada de transporte.
         self._transport_costs = transport_costs
-        # UC-9: FIT de cada serviço (id do serviço -> fração); sem ele,
-        # nenhum serviço tem FIT.
+        # UC-9: FIT de cada composição marcada ((id do serviço, código da
+        # composição) -> fração); sem ele, nenhuma composição tem FIT.
         self._fit_percentages = fit_percentages
 
     def execute(
@@ -71,8 +71,8 @@ class CalculateBudget:
                         reference_base_date=item.reference_base_date,
                         overrides=request.overrides,
                         **(
-                            {"fit_percentage": service.fit_percentage}
-                            if service.fit_percentage
+                            {"fit_percentage": item.fit_percentage}
+                            if item.fit_percentage
                             else {}
                         ),
                     )
@@ -121,6 +121,7 @@ class CalculateBudget:
                         unit_price=(unit_cost * multiplier).quantize(CENTS),
                         total_price=(total_cost * multiplier).quantize(CENTS),
                         transport_unit_cost=item.transport_unit_cost,
+                        fit_percentage=item.fit_percentage,
                     )
                 )
 
@@ -160,7 +161,6 @@ class CalculateBudget:
                     compositions=tuple(composition_results),
                     unit_price=unit_price,
                     total_price=service_price,
-                    fit_percentage=service.fit_percentage,
                 )
             )
 
@@ -234,7 +234,15 @@ class CalculateBudget:
             services=tuple(
                 replace(
                     service,
-                    fit_percentage=percentages.get(str(service.id), service.fit_percentage),
+                    compositions=tuple(
+                        replace(
+                            item,
+                            fit_percentage=percentages.get(
+                                (str(service.id), item.composition_id), item.fit_percentage
+                            ),
+                        )
+                        for item in service.compositions
+                    ),
                 )
                 for service in request.services
             ),

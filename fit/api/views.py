@@ -4,18 +4,21 @@ GET budgets/<id>/fit   configuração gravada e o cálculo do FIT
 PUT budgets/<id>/fit   grava e devolve o mesmo que o GET:
     {"method": "DNIT_2017_GRAFICO_01", "base_year": 2019,
      "target_year": 2024, "growth_rate": "0.03",
-     "all_services": false, "service_ids": [12, 13],
      "stretches": [{"snv": "010BG00090", "start": "ENTR GO-118(A)",
                     "end": "ENTR GO-430(A)", "length_km": "5.112",
                     "base_vmd": 3006}],
      "urban_centers": [{"city": "São João d'Aliança",
                         "perimeter_km": "2.8", "factor": "0.05"}]}
     Todos os campos são opcionais: o que não vier fica como está. As
-    listas (trechos, centros urbanos, serviços) trocam a lista gravada
-    inteira. Frações: 0.03 = 3%.
+    listas (trechos, centros urbanos) trocam a lista gravada inteira.
+    Frações: 0.03 = 3%.
+
+As composições sujeitas ao FIT são marcadas uma a uma no orçamento
+(campo fit_applies da composição, PATCH budget-compositions/<id>); aqui
+só aparecem, em "compositions", para conferência.
 
 O cálculo está em fit/domain/calculation.py. O FIT entra no cálculo do
-orçamento nas composições dos serviços sujeitos (fit/application.py).
+orçamento nas composições marcadas (fit/application.py).
 Orçamento finalizado não muda (409).
 """
 
@@ -78,8 +81,6 @@ class FitSerializer(serializers.Serializer):
     growth_rate = serializers.DecimalField(
         6, 4, min_value=Decimal("0"), max_value=Decimal("1"), required=False
     )
-    all_services = serializers.BooleanField(required=False)
-    service_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False)
     stretches = StretchSerializer(many=True, required=False)
     urban_centers = UrbanCenterSerializer(many=True, required=False)
 
@@ -105,8 +106,6 @@ def _data(budget: Budget) -> dict:
             growth_rate=record.growth_rate,
         )
     )
-    selected = {service.pk for service in record.services.all()} if record else set()
-    all_services = record.all_services if record else True
 
     return {
         "budget_id": budget.pk,
@@ -117,15 +116,18 @@ def _data(budget: Budget) -> dict:
         "base_year": settings.base_year,
         "target_year": settings.target_year,
         "growth_rate": Decimal(settings.growth_rate).quantize(RATE_PLACES),
-        "all_services": all_services,
-        "services": [
+        "compositions": [
             {
-                "id": service.pk,
-                "code": service.code,
-                "description": service.description,
-                "applies": record is not None and (all_services or service.pk in selected),
+                "id": composition.pk,
+                "service_id": composition.service_id,
+                "service_code": composition.service.code,
+                "service_description": composition.service.description,
+                "composition_id": composition.composition_id,
+                "fit_applies": composition.fit_applies,
             }
-            for service in budget.services.order_by("label", "pk")
+            for composition in budget.compositions.select_related("service").order_by(
+                "service__label", "service_id", "label", "pk"
+            )
         ],
         "curve": {
             "origin_vmd": calculation.CURVE_ORIGIN_VMD,
@@ -185,16 +187,6 @@ def budget_fit(request, budget_id):
     data = dict(serializer.validated_data)
     stretches = data.pop("stretches", None)
     urban_centers = data.pop("urban_centers", None)
-    service_ids = data.pop("service_ids", None)
-
-    if service_ids is not None:
-        services = list(budget.services.filter(pk__in=service_ids))
-        missing = sorted(set(service_ids) - {service.pk for service in services})
-        if missing:
-            return Response(
-                {"service_ids": [f"Serviço(s) fora do orçamento: {', '.join(map(str, missing))}."]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
     with transaction.atomic():
         record = BudgetFit.objects.select_for_update().filter(budget=budget).first()
@@ -215,9 +207,6 @@ def budget_fit(request, budget_id):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         record.save()
-
-        if service_ids is not None:
-            record.services.set(services)
 
         if stretches is not None:
             record.stretches.all().delete()

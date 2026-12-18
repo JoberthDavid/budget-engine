@@ -272,6 +272,12 @@ class BudgetComposition(models.Model):
         decimal_places=6,
     )
 
+    # UC-9: a composição é executada sob interferência do tráfego e o FIT
+    # do orçamento entra no seu cálculo. Marcado pelo usuário; padrão não.
+    fit_applies = models.BooleanField(
+        default=False,
+    )
+
     # Composição de transporte importada pelos transportes do orçamento
     # (UC-10, modo SERVICES): aponta a composição principal do mesmo
     # serviço cujo material ela transporta. O fator é o momento por

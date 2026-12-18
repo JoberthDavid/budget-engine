@@ -94,6 +94,7 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
             "reference_base_date",
             "factor",
             "budget_bdi_id",
+            "fit_applies",
             "transport_parent_id",
         )
         read_only_fields = ("id", "label", "transport_parent_id")

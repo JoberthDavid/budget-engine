@@ -1,4 +1,4 @@
-"""FIT do orçamento: leitura do que está gravado e FIT de cada serviço."""
+"""FIT do orçamento: leitura do que está gravado e FIT de cada composição."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def default_settings(budget: Budget) -> calculation.FitSettings:
 def load(budget: Budget) -> tuple[BudgetFit | None, calculation.FitResult]:
     """Registro gravado (ou None) e o cálculo do FIT."""
     record = (
-        BudgetFit.objects.prefetch_related("stretches", "urban_centers", "services")
+        BudgetFit.objects.prefetch_related("stretches", "urban_centers")
         .filter(budget=budget)
         .first()
     )
@@ -54,21 +54,15 @@ def load(budget: Budget) -> tuple[BudgetFit | None, calculation.FitResult]:
     )
 
 
-def applies_to(record: BudgetFit | None, service_id) -> bool:
-    if record is None:
-        return False
-    if record.all_services:
-        return True
-    return any(str(service.pk) == str(service_id) for service in record.services.all())
-
-
 def fit_percentages(
     request: BudgetCalculationRequest,
-) -> tuple[dict[str, Decimal], list[ValidationIssue]]:
-    """FIT de cada serviço do pedido de cálculo (provedor do CalculateBudget).
+) -> tuple[dict[tuple[str, str], Decimal], list[ValidationIssue]]:
+    """FIT de cada composição do pedido de cálculo (provedor do CalculateBudget).
 
-    Só orçamento gravado tem FIT. Serviços fora do FIT ficam de fora do
-    dicionário (FIT 0).
+    Chave: (id do serviço, código da composição). Só orçamento com FIT
+    gravado e só as composições marcadas (fit_applies) recebem o FIT; as
+    demais ficam de fora do dicionário (FIT 0). Se o mesmo código aparece
+    duas vezes no serviço, basta uma marcada.
     """
     if not request.budget_id:
         return {}, []
@@ -92,11 +86,19 @@ def fit_percentages(
         for issue in result.issues
     ]
 
+    marked = {
+        (str(service_id), code)
+        for service_id, code in budget.compositions.filter(fit_applies=True).values_list(
+            "service_id", "composition_id"
+        )
+    }
+
     return (
         {
-            str(service.id): result.fit
+            (str(service.id), item.composition_id): result.fit
             for service in request.services
-            if applies_to(record, service.id)
+            for item in service.compositions
+            if (str(service.id), item.composition_id) in marked
         },
         issues,
     )

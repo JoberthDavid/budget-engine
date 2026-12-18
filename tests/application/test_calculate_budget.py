@@ -145,13 +145,13 @@ def test_bdi_invalido_impede_o_calculo():
     assert [(issue.code, issue.entity_id) for issue in issues] == [("BDI_CALCULATION_ERROR", "9")]
 
 
-def test_fit_vai_so_para_os_servicos_sujeitos():
-    """UC-9: o provedor dá o FIT por serviço; o cálculo o repassa às
-    composições daquele serviço e devolve o FIT no resultado."""
+def test_fit_vai_so_para_as_composicoes_marcadas():
+    """UC-9: o provedor dá o FIT por (serviço, composição); o cálculo o
+    repassa só àquela composição e devolve o FIT no resultado."""
     calculator = _calculator()
 
     def fit(request):
-        return {"1": Decimal("0.0193")}, []
+        return {("1", "4915757"): Decimal("0.0193")}, []
 
     _, budget, issues = CalculateBudget(calculator, fit_percentages=fit).execute(
         _request(
@@ -165,7 +165,8 @@ def test_fit_vai_so_para_os_servicos_sujeitos():
     assert calls[0].kwargs["fit_percentage"] == Decimal("0.0193")
     # Sem FIT, o pedido é o mesmo de antes do UC-9 (sem o parâmetro).
     assert "fit_percentage" not in calls[1].kwargs
-    assert [service.fit_percentage for service in budget.services] == [
-        Decimal("0.0193"),
-        Decimal("0"),
-    ]
+    assert [
+        composition.fit_percentage
+        for service in budget.services
+        for composition in service.compositions
+    ] == [Decimal("0.0193"), Decimal("0")]

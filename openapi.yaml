@@ -270,7 +270,10 @@ paths:
         linha arredondados em 4 casas (fração) antes de somar. Há uma segunda
         forma de cálculo, mais atual, a incluir (outro valor em method). O FIT
         entra no cálculo do orçamento (fit_percentage do composition-engine)
-        nos serviços sujeitos. Escopo budgets:budgets:read.
+        só nas composições marcadas pelo usuário (fit_applies da composição do
+        orçamento, padrão falso, gravado no PATCH budget-compositions/{id});
+        compositions lista essas marcas para conferência. Escopo
+        budgets:budgets:read.
       responses:
         '200':
           description: Configuração e cálculo.
@@ -283,7 +286,7 @@ paths:
       operationId: putBudgetFit
       description: >
         Todos os campos são opcionais; o que não vier fica como está. As listas
-        (stretches, urban_centers, service_ids) trocam a lista gravada inteira.
+        (stretches, urban_centers) trocam a lista gravada inteira.
         Orçamento finalizado responde 409. Escopo budgets:budgets:update.
       requestBody:
         required: true
@@ -296,8 +299,6 @@ paths:
                 base_year: {type: integer, example: 2019}
                 target_year: {type: integer, example: 2024}
                 growth_rate: {type: string, example: "0.03"}
-                all_services: {type: boolean}
-                service_ids: {type: array, items: {type: integer}}
                 stretches:
                   type: array
                   items:
@@ -883,10 +884,10 @@ components:
         base_year: {type: integer}
         target_year: {type: integer}
         growth_rate: {type: string}
-        all_services: {type: boolean}
-        services:
+        compositions:
           type: array
-          items: {type: object, properties: {id: {type: integer}, code: {type: string}, description: {type: string}, applies: {type: boolean}}}
+          description: Composições do orçamento e a marca de FIT de cada uma.
+          items: {type: object, properties: {id: {type: integer}, service_id: {type: integer}, service_code: {type: string}, service_description: {type: string}, composition_id: {type: string}, fit_applies: {type: boolean}}}
         curve:
           type: object
           properties: {origin_vmd: {type: string}, vmd_per_percent: {type: string}, checked_min_vmd: {type: integer}, checked_max_vmd: {type: integer}}
@@ -1636,9 +1637,6 @@ components:
           type: string
         total_price:
           type: string
-        fit_percentage:
-          type: string
-          description: FIT aplicado às composições do serviço (fração; 0 sem FIT, UC-9).
         compositions:
           type: array
           items:
@@ -1670,6 +1668,9 @@ components:
         total_price:
           type: string
           description: total_cost x pv_over_cd do BDI (sem BDI, igual ao custo).
+        fit_percentage:
+          type: string
+          description: FIT aplicado à composição (fração; 0 sem FIT ou composição não marcada, UC-9).
 
     ValidationIssue:
       type: object

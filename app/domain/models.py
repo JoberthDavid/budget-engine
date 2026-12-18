@@ -15,6 +15,9 @@ class CompositionItemInput:
     # Transporte por unidade da composição (UC-10, transporte nas
     # composições): soma-se ao custo unitário do composition-engine.
     transport_unit_cost: Decimal = Decimal("0")
+    # UC-9: FIT do orçamento (fração) quando a composição está marcada
+    # como sujeita à interferência do tráfego; 0 = cálculo de referência.
+    fit_percentage: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -25,9 +28,6 @@ class ServiceItemInput:
     unit: str
     quantity: Decimal
     compositions: tuple[CompositionItemInput, ...]
-    # UC-9: FIT do orçamento (fração) quando o serviço sofre interferência
-    # do tráfego; 0 = cálculo de referência.
-    fit_percentage: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,8 @@ class CompositionResult:
     total_price: Decimal | None = None
     # Parcela de transporte já incluída em unit_cost.
     transport_unit_cost: Decimal = Decimal("0")
+    # UC-9: FIT aplicado à composição (fração; 0 sem FIT).
+    fit_percentage: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -78,8 +80,6 @@ class ServiceItemResult:
     compositions: tuple[CompositionResult, ...]
     unit_price: Decimal | None = None
     total_price: Decimal | None = None
-    # FIT aplicado às composições do serviço (fração).
-    fit_percentage: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)

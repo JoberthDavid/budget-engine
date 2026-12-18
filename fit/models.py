@@ -1,4 +1,7 @@
-"""FIT do orçamento (UC-9): trechos, centros urbanos e serviços sujeitos.
+"""FIT do orçamento (UC-9): método, trechos e centros urbanos.
+
+As composições sujeitas ao FIT são marcadas uma a uma no orçamento
+(BudgetComposition.fit_applies, padrão falso).
 
 O cálculo está em fit/domain/calculation.py. Sem registro (ou sem
 trechos), o orçamento não tem FIT e as composições saem como na
@@ -8,7 +11,7 @@ referência do SICRO.
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
-from app.models import Budget, BudgetService
+from app.models import Budget
 from fit.domain import calculation
 
 
@@ -29,10 +32,6 @@ class BudgetFit(models.Model):
         default=calculation.DEFAULT_GROWTH_RATE,
         validators=[MinValueValidator(0), MaxValueValidator(1)],
     )
-    # Serviços executados sob interferência do tráfego: todos, ou só os
-    # marcados em services.
-    all_services = models.BooleanField(default=True)
-    services = models.ManyToManyField(BudgetService, blank=True, related_name="fit_settings")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

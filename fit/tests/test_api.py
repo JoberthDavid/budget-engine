@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from app.domain.models import BudgetCalculationRequest, ServiceItemInput
-from app.models import Budget, BudgetService, Project
+from app.domain.models import BudgetCalculationRequest, CompositionItemInput, ServiceItemInput
+from app.models import Budget, BudgetComposition, BudgetService, Project
 from fit.application import fit_percentages
 from fit.models import BudgetFit
 
@@ -40,6 +40,15 @@ class FitAPITests(TestCase):
         self.s2 = BudgetService.objects.create(
             budget=self.budget, code="S2", description="Obra nova", unit="m", quantity=Decimal("5")
         )
+        self.c1 = self.composition(self.s1, "4011209", 1)
+        self.c2 = self.composition(self.s1, "0307731", 2)
+        self.c3 = self.composition(self.s2, "4011209", 1)
+
+    def composition(self, service, code, label, **extra):
+        return BudgetComposition.objects.create(
+            budget=self.budget, service=service, label=label, composition_id=code,
+            reference_base_date="2023-07-01", factor=Decimal("1"), **extra,
+        )
 
     def authenticate(self, *scopes):
         self.client.force_authenticate(
@@ -63,7 +72,11 @@ class FitAPITests(TestCase):
         self.assertEqual((data["base_year"], data["target_year"]), (2024, 2024))
         self.assertEqual(data["growth_rate"], "0.0300")
         self.assertEqual(data["result"]["fit"], "0")
-        self.assertEqual([item["applies"] for item in data["services"]], [False, False])
+        # Composição nova não tem FIT: o usuário marca uma a uma.
+        self.assertEqual(
+            [(item["service_code"], item["composition_id"], item["fit_applies"]) for item in data["compositions"]],
+            [("S1", "4011209", False), ("S1", "0307731", False), ("S2", "4011209", False)],
+        )
         self.assertEqual(data["curve"]["origin_vmd"], "2000")
 
     def test_grava_e_calcula(self):
@@ -81,7 +94,6 @@ class FitAPITests(TestCase):
         self.assertEqual(data["urban_centers"][0]["factor"], "0.0500")
         self.assertEqual(data["result"]["urban_interference"], "0.0050")
         self.assertEqual(data["result"]["fit"], "0.0212")
-        self.assertEqual([item["applies"] for item in data["services"]], [True, True])
 
     def test_listas_trocam_inteiras_e_campos_ausentes_ficam(self):
         self.put(PAYLOAD)
@@ -92,37 +104,48 @@ class FitAPITests(TestCase):
         self.assertEqual(len(response.data["urban_centers"]), 1)
         self.assertEqual(response.data["target_year"], 2024)
 
-    def test_servicos_escolhidos(self):
-        self.put({**PAYLOAD, "all_services": False, "service_ids": [self.s1.pk]})
-        response = self.client.get(self.url())
+    def calculation_request(self):
+        def service(item, codes):
+            return ServiceItemInput(
+                id=str(item.pk), code=item.code, description="", unit="m", quantity=Decimal("1"),
+                compositions=tuple(
+                    CompositionItemInput(composition_id=code, reference_base_date="2023-07-01", factor=Decimal("1"))
+                    for code in codes
+                ),
+            )
 
-        self.assertEqual([item["applies"] for item in response.data["services"]], [True, False])
-
-        request = BudgetCalculationRequest(
+        return BudgetCalculationRequest(
             project_id=str(self.budget.project_id), source_file_uf="GO", methodology="SC",
             type_system="ON", monetary_base_date="2024-01-01", budget_id=str(self.budget.pk),
-            services=tuple(
-                ServiceItemInput(id=str(service.pk), code=service.code, description="", unit="m",
-                                 quantity=Decimal("1"), compositions=())
-                for service in (self.s1, self.s2)
-            ),
+            services=(service(self.s1, ("4011209", "0307731")), service(self.s2, ("4011209",))),
         )
-        percentages, issues = fit_percentages(request)
-        self.assertEqual(percentages, {str(self.s1.pk): Decimal("0.0212")})
+
+    def test_fit_so_nas_composicoes_marcadas(self):
+        self.put(PAYLOAD)
+        # A mesma composição em outro serviço segue sem FIT.
+        BudgetComposition.objects.filter(pk=self.c1.pk).update(fit_applies=True)
+
+        response = self.client.get(self.url())
+        self.assertEqual([item["fit_applies"] for item in response.data["compositions"]], [True, False, False])
+
+        percentages, issues = fit_percentages(self.calculation_request())
+        self.assertEqual(percentages, {(str(self.s1.pk), "4011209"): Decimal("0.0212")})
         self.assertEqual(issues, [])
 
-    def test_servico_de_outro_orcamento_e_recusado(self):
-        other = Budget.objects.create(
-            project=self.budget.project, source_file_uf="GO", methodology="SC",
-            type_system="ON", monetary_base_date="2024-01-01",
-        )
-        foreign = BudgetService.objects.create(
-            budget=other, code="X", description="X", unit="m", quantity=Decimal("1")
-        )
-        response = self.put({"all_services": False, "service_ids": [foreign.pk]})
+    def test_marcada_sem_fit_gravado_nao_recebe(self):
+        BudgetComposition.objects.filter(pk=self.c1.pk).update(fit_applies=True)
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("service_ids", response.data.get("details", response.data))
+        self.assertEqual(fit_percentages(self.calculation_request()), ({}, []))
+
+    def test_marca_e_desmarca_pela_composicao_do_orcamento(self):
+        url = f"/budget-compositions/{self.c2.pk}"
+        response = self.client.patch(url, {"fit_applies": True}, format="json")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["fit_applies"])
+        self.c2.refresh_from_db()
+        self.assertTrue(self.c2.fit_applies)
+        self.assertFalse(self.client.patch(url, {"fit_applies": False}, format="json").data["fit_applies"])
 
     def test_validacoes(self):
         for payload, field in (

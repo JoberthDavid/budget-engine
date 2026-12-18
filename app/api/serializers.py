@@ -76,6 +76,8 @@ class CompositionResultResponseSerializer(serializers.Serializer):
     total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
     # UC-10: transporte por unidade já incluído em unit_cost (modo EMBEDDED).
     transport_unit_cost = serializers.DecimalField(max_digits=None, decimal_places=None, required=False)
+    # UC-9: FIT aplicado à composição (fração; 0 sem FIT).
+    fit_percentage = serializers.DecimalField(max_digits=None, decimal_places=None, required=False)
 
 
 class ServiceItemResultResponseSerializer(serializers.Serializer):
@@ -88,8 +90,6 @@ class ServiceItemResultResponseSerializer(serializers.Serializer):
     total_cost = serializers.DecimalField(max_digits=None, decimal_places=None)
     unit_price = serializers.DecimalField(max_digits=None, decimal_places=None)
     total_price = serializers.DecimalField(max_digits=None, decimal_places=None)
-    # UC-9: FIT aplicado às composições do serviço (fração; 0 sem FIT).
-    fit_percentage = serializers.DecimalField(max_digits=None, decimal_places=None)
     compositions = CompositionResultResponseSerializer(many=True)
 
 
