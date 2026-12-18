@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from unittest.mock import patch
 
 from app.api.abc_views import budget_calculation_request
 from app.models import BudgetComposition, BudgetService
@@ -180,18 +181,85 @@ class OwnCompositionCalculationTests(OwnCompositionBase):
         )
         self.assertEqual(ok.status_code, 200, ok.content)
 
-    def test_transportes_da_composicao_propria_ficam_de_fora_com_aviso(self):
+    def test_transportes_da_composicao_propria_vao_com_as_estruturas(self):
+        from transports.adapters.cache import TransportFactorsCache
         from transports.application import load_factors, stored_services
+        from transports.domain.report import TransportFactor
+
+        factor = TransportFactor("PM-0001", "Item PM-0001", "m³", "MA", "LN", "5914359", "LN", "tkm", Decimal("1.65"))
 
         class Port:
-            calls = []
+            def __init__(self):
+                self.calls = []
 
             def transport_factors(self, **kwargs):
-                self.calls.append(kwargs["composition_id"])
-                return []
+                self.calls.append(kwargs)
+                return [factor]
 
-        port = Port()
-        factors, issues = load_factors(self.budget, stored_services(self.budget), port)
-        self.assertEqual(port.calls, [])
-        self.assertEqual(factors, {})
-        self.assertEqual([(issue.code, issue.severity) for issue in issues], [("OWN_COMPOSITION_TRANSPORTS", "WARNING")])
+        port, cache = Port(), TransportFactorsCache()
+        factors, issues = load_factors(self.budget, stored_services(self.budget), port, cache)
+        self.assertEqual(issues, [])
+        self.assertEqual(factors, {("PC-0001", "2023-07-01"): [factor]})
+        self.assertEqual(len(port.calls), 1)
+        self.assertEqual(
+            [item["generic_item"] for item in port.calls[0]["compositions"]], ["PC-0001", "PC-0002"]
+        )
+        # O cache é por versão das estruturas: igual, não consulta; mudou, consulta.
+        load_factors(self.budget, stored_services(self.budget), port, cache)
+        self.assertEqual(len(port.calls), 1)
+        self.root.production = Decimal("12")
+        self.root.save()
+        load_factors(self.budget, stored_services(self.budget), port, cache)
+        self.assertEqual(len(port.calls), 2)
+
+    def test_composicao_sicro_sem_estruturas_usa_o_cache_de_sempre(self):
+        from transports.application import cache_key
+
+        self.assertEqual(cache_key(("0307731", "2023-07-01"), ()), ("0307731", "2023-07-01"))
+        code, base = cache_key(("0307731", "2023-07-01"), ({"generic_item": "PC-0001"},))
+        self.assertTrue(code.startswith("0307731#"))
+        self.assertEqual(base, "2023-07-01")
+
+    def test_finalizacao_copia_e_congela_a_composicao_propria(self):
+        from input_values.finalization import OWN_COPY_JUSTIFICATION, copy_structures
+
+        OwnCompositionItem.objects.create(composition=self.aux, input_group="AX", code="5914655", quantity=1)
+
+        class Source:
+            def __init__(self):
+                self.requested = []
+
+            def structures(self, codes, data_base):
+                self.requested.extend(codes)
+                return {
+                    "5914655": {"generic_item": "5914655", "generic_description": "Auxiliar", "unit": "t",
+                                "production": "1", "fic": "0", "materials": []}
+                }
+
+        source = Source()
+        with patch("input_values.structures.get_composition_source", return_value=source):
+            copied, missing = copy_structures(self.budget)
+
+        self.assertEqual((copied, missing), (3, []))
+        self.assertEqual(source.requested, ["5914655"])
+        own_copies = BudgetCompositionStructure.objects.filter(budget=self.budget, code__startswith="PC-")
+        self.assertEqual(
+            sorted((item.code, item.reference_base_date.isoformat(), item.source) for item in own_copies),
+            [("PC-0001", "2023-07-01", "FINALIZATION"), ("PC-0002", "2023-07-01", "FINALIZATION")],
+        )
+        self.assertEqual({item.justification for item in own_copies}, {OWN_COPY_JUSTIFICATION})
+
+        # Mudar o cadastro depois não muda a data-base copiada; nas outras, vale o cadastro.
+        self.root.production = Decimal("99")
+        self.root.save()
+        request = budget_calculation_request(self.budget)
+        copied_root = next(p for p in request.structures_for("2023-07-01") if p["generic_item"] == "PC-0001")
+        live_root = next(p for p in request.structures_for("2017-01-01") if p["generic_item"] == "PC-0001")
+        self.assertEqual((copied_root["production"], live_root["production"]), ("10.0000000", "99.0000000"))
+        self.assertEqual(
+            [p["generic_item"] for p in request.structures_for("2023-07-01")].count("PC-0001"), 1
+        )
+        data = self.user.get(f"/budgets/{self.budget.pk}/calculation-data").json()
+        self.assertEqual(
+            [p["generic_item"] for p in data["compositions_by_base_date"]["2023-07-01"]].count("PC-0001"), 1
+        )

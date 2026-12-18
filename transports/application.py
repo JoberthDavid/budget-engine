@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -98,6 +100,35 @@ def stored_routes(service_ids) -> dict[tuple[int, str], Route]:
     }
 
 
+def budget_structures_by_base(budget: Budget, bases) -> dict[str, tuple[dict, ...]]:
+    """Estruturas do orçamento que valem em cada data-base de referência."""
+    from app.api.abc_views import budget_composition_structures
+    from app.domain.models import BudgetCalculationRequest
+
+    request = BudgetCalculationRequest(
+        budget_id=str(budget.pk),
+        project_id=str(budget.project_id),
+        source_file_uf="",
+        methodology="",
+        type_system="",
+        monetary_base_date="",
+        services=(),
+        composition_structures=budget_composition_structures(budget),
+    )
+    return {base: request.structures_for(base) for base in bases}
+
+
+def cache_key(key: Key, structures: tuple[dict, ...]) -> Key:
+    """Sem estruturas, a chave do SICRO (vale para todos os orçamentos);
+    com elas, o código ganha a impressão digital delas."""
+    if not structures:
+        return key
+    digest = hashlib.sha256(
+        json.dumps(sorted(structures, key=lambda item: item["generic_item"]), sort_keys=True, default=str).encode()
+    ).hexdigest()[:16]
+    return f"{key[0]}#{digest}", key[1]
+
+
 def load_factors(
     budget: Budget,
     services: list[ServiceInput],
@@ -118,25 +149,14 @@ def load_factors(
     factors: dict[Key, list[TransportFactor]] = {}
     issues: list[ValidationIssue] = []
 
-    # UC-19: a composição própria não existe no SICRO, e a consulta dos
-    # fatores ainda não recebe a estrutura dela: fica sem transporte, com aviso.
-    from own_items.compositions import budget_compositions
-
-    own = {item.code for item in budget_compositions(budget)}
-    for code in sorted({key[0] for key in keys} & own):
-        issues.append(
-            ValidationIssue(
-                code="OWN_COMPOSITION_TRANSPORTS",
-                severity="WARNING",
-                entity="CompositionItem",
-                entity_id=code,
-                message=f"Composição própria {code}: os transportes dela ainda não entram no custo.",
-            )
-        )
-    keys = [key for key in keys if key[0] not in own]
-
-    if cache is not None and not refresh:
-        factors.update(cache.get_many(keys))
+    # Estruturas do orçamento (13.2) e composições próprias (UC-19) vão no
+    # corpo da consulta; o cache passa a ser por versão delas.
+    structures = budget_structures_by_base(budget, {key[1] for key in keys})
+    cache_keys = {key: cache_key(key, structures.get(key[1], ())) for key in keys}
+    cached = cache.get_many(list(cache_keys.values())) if cache is not None and not refresh else {}
+    for key, stored in cache_keys.items():
+        if stored in cached:
+            factors[key] = cached[stored]
 
     missing = [key for key in keys if key not in factors]
 
@@ -149,6 +169,7 @@ def load_factors(
                 monetary_base_date=budget.monetary_base_date.isoformat(),
                 composition_id=key[0],
                 reference_base_date=key[1],
+                **({"compositions": structures[key[1]]} if structures.get(key[1]) else {}),
             ), None
         except NotImplementedError:
             raise
@@ -175,7 +196,7 @@ def load_factors(
                     fetched[key] = result
 
     if cache is not None and fetched:
-        cache.save_many(fetched)
+        cache.save_many({cache_keys[key]: value for key, value in fetched.items()})
     factors.update(fetched)
     return factors, issues
 

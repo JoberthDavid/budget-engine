@@ -5,8 +5,11 @@ Finalizar:
 1. calcula o orçamento como está (SICRO do dia + dados do orçamento);
 2. copia do SICRO as estruturas de todas as composições da árvore (raízes,
    auxiliares, tempos fixos e transportes) que o orçamento ainda não tem;
+   a composição própria (UC-19) é copiada do cadastro, em cada data-base
+   em que aparece;
 3. copia do SICRO o valor de todos os insumos usados que o orçamento ainda
-   não tem (equipamento: hora produtiva e improdutiva);
+   não tem (equipamento: hora produtiva e improdutiva); o insumo próprio
+   entra com o preço do projeto já reajustado;
 4. calcula de novo, agora só com as cópias, e guarda o resultado do
    orçamento e de cada plano de trabalho.
 
@@ -30,6 +33,7 @@ from quotations.domain.sicro import PricebookError
 CHILD_GROUPS = {"AX", "TF", "LN", "RP", "PV", "FO"}
 PRICE = Decimal("0.0001")
 COPY_JUSTIFICATION = "Cópia do SICRO na finalização do orçamento."
+OWN_COPY_JUSTIFICATION = "Cópia do item próprio na finalização do orçamento."
 
 
 class FinalizationError(Exception):
@@ -77,6 +81,11 @@ def copy_structures(budget: Budget, user_id=None) -> tuple[int, list[str]]:
         for composition in budget.compositions.all()
     }
     source = structures.get_composition_source()
+    # UC-19: composições próprias (completas) que o orçamento usa; a cópia
+    # congela a estrutura do cadastro, que vale para o domínio inteiro.
+    from own_items.compositions import budget_compositions, is_complete, structure_payload
+
+    own = {item.code: structure_payload(item) for item in budget_compositions(budget) if is_complete(item)}
     seen: set[tuple[str, str]] = set()
     copied = 0
     missing: list[str] = []
@@ -91,6 +100,11 @@ def copy_structures(budget: Budget, user_id=None) -> tuple[int, list[str]]:
                 next_level |= {
                     (item.code, key[1]) for item in existing[key].items.all() if item.input_group in CHILD_GROUPS
                 }
+            elif key[0] in own:
+                data = own[key[0]]
+                _copy(budget, data, key[1], user_id, justification=OWN_COPY_JUSTIFICATION)
+                copied += 1
+                next_level |= _children(data, key[1])
             else:
                 to_fetch.setdefault(key[1], []).append(key[0])
         for base, codes in to_fetch.items():
@@ -100,19 +114,30 @@ def copy_structures(budget: Budget, user_id=None) -> tuple[int, list[str]]:
                 if data is None:
                     missing.append(code)
                     continue
-                created = structures.copy_from_sicro(
-                    budget, data, date.fromisoformat(base), justification=COPY_JUSTIFICATION, user_id=user_id
-                )
-                created.source = BudgetCompositionStructure.Source.FINALIZATION
-                created.save(update_fields=["source"])
+                _copy(budget, data, base, user_id)
                 copied += 1
-                next_level |= {
-                    (item["code"], base)
-                    for item in structures.sicro_items(data)
-                    if item["input_group"] in CHILD_GROUPS and item["code"]
-                }
+                next_level |= _children(data, base)
         level = next_level - seen
     return copied, sorted(set(missing))
+
+
+def _copy(
+    budget: Budget, data: dict, base: str, user_id, justification: str = COPY_JUSTIFICATION
+) -> BudgetCompositionStructure:
+    created = structures.copy_from_sicro(
+        budget, data, date.fromisoformat(base), justification=justification, user_id=user_id
+    )
+    created.source = BudgetCompositionStructure.Source.FINALIZATION
+    created.save(update_fields=["source"])
+    return created
+
+
+def _children(data: dict, base: str) -> set[tuple[str, str]]:
+    return {
+        (item["code"], base)
+        for item in structures.sicro_items(data)
+        if item["input_group"] in CHILD_GROUPS and item["code"]
+    }
 
 
 def copy_input_values(budget: Budget, user_id=None) -> int:
@@ -129,6 +154,9 @@ def copy_input_values(budget: Budget, user_id=None) -> int:
             issues=[issue.__dict__ for issue in errors],
         )
     existing = {(item.code, item.classification) for item in budget.input_values.all()}
+    from own_items.pricing import project_items
+
+    own_codes = set(project_items(budget.project).values_list("code", flat=True))
     rows: dict[tuple[str, str], BudgetInputValue] = {}
     for composition in valued.values():
         for item in composition.inputs:
@@ -151,7 +179,7 @@ def copy_input_values(budget: Budget, user_id=None) -> int:
                     value=value,
                     sicro_value=value,
                     source=BudgetInputValue.Source.FINALIZATION,
-                    justification=COPY_JUSTIFICATION,
+                    justification=OWN_COPY_JUSTIFICATION if item.code in own_codes else COPY_JUSTIFICATION,
                     updated_by_user_id=user_id,
                 )
     BudgetInputValue.objects.bulk_create(rows.values())

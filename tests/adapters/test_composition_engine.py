@@ -241,3 +241,36 @@ def test_adapter_envia_o_fit_quando_ha():
     adapter.calculate(**CALCULATION, fit_percentage=Decimal("0.0193"))
 
     assert session.post.call_args.kwargs["json"]["fit_percentage"] == "0.0193"
+
+
+def test_fatores_de_transporte_com_estruturas_vao_por_post():
+    """UC-19, passo 3: com estruturas do orçamento, POST com elas no corpo;
+    sem elas, o GET de sempre."""
+    from transports.adapters.composition_engine import (
+        STRUCTURES_GATEWAY_PATH,
+        TRANSPORTS_GATEWAY_PATH,
+        TransportFactorsAdapter,
+    )
+
+    payload = {"transports": [{
+        "item_code": "PM-0001", "item_description": "Brita", "item_unit": "m³", "item_group": "MA",
+        "via": "LN", "transport_code": "5914359", "transport_description": "LN", "transport_unit": "tkm",
+        "factor": "1.65",
+    }]}
+    session = Mock()
+    session.post.return_value = _response(200, payload)
+    session.get.return_value = _response(200, {"transports": []})
+    adapter = TransportFactorsAdapter(base_url="https://manifold.example/", token="t", session=session)
+    context = {key: CALCULATION[key] for key in (
+        "source_file_uf", "methodology", "type_system", "monetary_base_date", "reference_base_date")}
+
+    factors = adapter.transport_factors(composition_id="PC-0001", compositions=({"generic_item": "PC-0001"},), **context)
+
+    assert factors[0].factor == Decimal("1.65")
+    url = session.post.call_args.args[0]
+    assert url.endswith(STRUCTURES_GATEWAY_PATH)
+    assert session.post.call_args.kwargs["json"]["compositions"] == [{"generic_item": "PC-0001"}]
+    assert session.post.call_args.kwargs["json"]["composition_code"] == "PC-0001"
+
+    assert adapter.transport_factors(composition_id="0307731", **context) == []
+    assert session.get.call_args.args[0].endswith(TRANSPORTS_GATEWAY_PATH)

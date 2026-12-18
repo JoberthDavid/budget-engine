@@ -69,7 +69,8 @@ def budget_calculation_data(request, budget_id):
     if own:
         bases = {item.isoformat() for item in budget.compositions.values_list("reference_base_date", flat=True)}
         for base in bases | set(by_base):
-            by_base.setdefault(base, []).extend(own)
+            dated = {payload["generic_item"] for payload in by_base.get(base, [])}
+            by_base.setdefault(base, []).extend(item for item in own if item["generic_item"] not in dated)
     return Response(
         {
             **_data(budget),
