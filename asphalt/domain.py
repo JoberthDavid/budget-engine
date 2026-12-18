@@ -168,6 +168,15 @@ def origin_result(
     result.adjustment_factor = factor
     result.adjusted_price = (anp.price * factor).quantize(PRICE)
 
+    if icms is None:
+        result.error = f"Informe a alíquota de ICMS de {origin.uf} no admin do pricebook-engine."
+        return result
+    if bdi_factor is None:
+        result.error = "Escolha o BDI dos materiais asfálticos do orçamento."
+        return result
+    # O preço com ICMS e BDI não depende do frete: sai mesmo sem transporte.
+    result.price_with_taxes = taxed(result.adjusted_price, icms, bdi_factor)
+
     transports = freight_data.transports if freight_data else {}
     freight = ZERO
     for via in VIAS:
@@ -176,7 +185,10 @@ def origin_result(
             continue
         transport = transports.get(via)
         if transport is None:
-            result.error = f"O SICRO não tem composição de transporte do material em {VIA_NAMES[via]}."
+            result.error = (
+                f"Sem composição de transporte em {VIA_NAMES[via]}: o SICRO não transporta o material; "
+                "escolha o transporte dos materiais asfálticos do orçamento."
+            )
             return result
         unit_cost = prices.get(transport.code)
         if unit_cost is None:
@@ -190,15 +202,6 @@ def origin_result(
     mass = freight_data.mass_per_unit if freight_data else Decimal(1)
     # Frete por unidade do SICRO: R$/t × t por unidade.
     result.freight = (freight * mass).quantize(PRICE)
-
-    if icms is None:
-        result.error = f"Informe a alíquota de ICMS de {origin.uf} no admin do pricebook-engine."
-        return result
-    if bdi_factor is None:
-        result.error = "Escolha o BDI dos materiais asfálticos do orçamento."
-        return result
-
-    result.price_with_taxes = taxed(result.adjusted_price, icms, bdi_factor)
     result.freight_with_taxes = taxed(result.freight, icms, bdi_factor)
     result.delivered_price = (result.price_with_taxes + result.freight_with_taxes).quantize(PRICE)
     if not any((origin.km.get(via) or ZERO) > 0 for via in VIAS):

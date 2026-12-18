@@ -79,6 +79,7 @@ class AsphaltDomainTests(SimpleTestCase):
         self.assertEqual(calc(adjustment=(None, "IGP-DI: índice de 07/2023 ainda não publicado.")).error,
                          "IGP-DI: índice de 07/2023 ainda não publicado.")
         no_icms = calc(icms=None)
+        self.assertIsNone(no_icms.price_with_taxes)
         self.assertIn("ICMS de MG", no_icms.error)
         self.assertIsNone(no_icms.delivered_price)
         self.assertIn("BDI", calc(bdi_factor=None).error)
@@ -87,6 +88,14 @@ class AsphaltDomainTests(SimpleTestCase):
         without_km = calc(origin())
         self.assertEqual(without_km.delivered_price, D("4572.2892"))
         self.assertIn("Sem distância", without_km.error)
+
+    def test_sem_transporte_no_sicro_calcula_o_preco_com_tributos(self):
+        # O SICRO não transporta o asfalto nas composições: o frete fica
+        # pendente, mas o preço com ICMS e BDI sai.
+        result = calc(freight_data=None)
+        self.assertEqual(result.price_with_taxes, D("4572.2892"))
+        self.assertIsNone(result.delivered_price)
+        self.assertIn("escolha o transporte dos materiais asfálticos", result.error)
 
     def test_adota_a_menor_entre_as_que_tem_distancia(self):
         far = calc(origin(1, pv="500"))
@@ -220,6 +229,47 @@ class AsphaltAPITests(QuotationAPITestBase):
         emulsion_refinery = next(i for i in emulsion["origins"] if i["origin_id"] == self.refinery.id)
         self.assertIn("ANP não tem preço", emulsion_refinery["error"])
         self.assertEqual(emulsion["adopted_origin_id"], self.distributor.id)
+
+    def test_transporte_dos_asfalticos_escolhido_no_orcamento(self):
+        """O SICRO do VPS não tem transporte para os asfálticos: o orçamento
+        escolhe a composição por via e o frete e a adoção voltam."""
+
+        class Source:
+            def structures(self, codes, data_base):
+                self.asked = (tuple(codes), data_base)
+                known = {"5914374": {"generic_item": "5914374", "generic_description": "Caminhão tanque - PV"}}
+                return {code: known[code] for code in codes if code in known}
+
+        source = Source()
+        patcher = patch("input_values.structures.get_composition_source", return_value=source)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        del self.masses.table["M0104"]
+        del self.masses.table["M1946"]
+
+        body = self.configure()
+        cap = body["materials"][0]
+        self.assertIsNone(cap["adopted_origin_id"])
+        refinery = next(item for item in cap["origins"] if item["origin_id"] == self.refinery.id)
+        self.assertEqual(refinery["price_with_taxes"], "5259.1463")
+        self.assertIsNone(refinery["delivered_price"])
+        self.assertIn("escolha o transporte", refinery["error"])
+
+        bad = self.client.patch(self.url(), {"transport_pv": "123"}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        body = self.client.patch(self.url(), {"transport_pv": "5914374"}, format="json").json()
+        self.assertEqual(body["config"]["transport_pv"], "5914374")
+        self.assertEqual(body["transports"], [{"via": "PV", "code": "5914374", "description": "Caminhão tanque - PV"}])
+        cap = body["materials"][0]
+        refinery = next(item for item in cap["origins"] if item["origin_id"] == self.refinery.id)
+        # 500 km × 1,00 R$/t·km, massa 1 t/t (material em t).
+        self.assertEqual(refinery["freight"], "500.0000")
+        self.assertEqual(refinery["delivered_price"], "5960.3658")
+        self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
+        self.assertEqual(source.asked[0], ("5914374",))
+
+        body = self.client.patch(self.url(), {"transport_pv": "5999999"}, format="json").json()
+        self.assertTrue(any("5999999" in message for message in body["messages"]))
 
     def test_origem_restrita_aos_materiais_listados(self):
         self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M1946",), True)

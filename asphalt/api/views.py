@@ -82,6 +82,11 @@ class ConfigSerializer(serializers.Serializer):
     route_factor = serializers.DecimalField(
         max_digits=4, decimal_places=2, min_value=Decimal("1"), max_value=Decimal("3"), required=False
     )
+    # Composição de transporte do SICRO por via (7 dígitos); vazio = a do SICRO.
+    transport_ln = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
+    transport_rp = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
+    transport_pv = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
+    transport_fo = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
 
     def validate(self, attrs):
         has_lat = "destination_latitude" in attrs
@@ -184,7 +189,14 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK) -> Response:
             "destination_latitude": _text(report.config.destination_latitude),
             "destination_longitude": _text(report.config.destination_longitude),
             "route_factor": _text(report.config.route_factor),
+            **{f"transport_{via.lower()}": getattr(report.config, f"transport_{via.lower()}") for via in VIAS},
         },
+        # Transporte escolhido no orçamento, por via, com a descrição do SICRO.
+        "transports": [
+            {"via": item.via, "code": item.code, "description": item.description}
+            for item in report.transports.values()
+        ],
+        "transport_reference_date": report.transport_reference,
         "bdi": None if report.bdi is None else {
             "budget_bdi_id": report.bdi.budget_bdi_id,
             "name": report.bdi.name,
@@ -260,6 +272,10 @@ def budget_asphalt_materials(request, budget_id: int):
         config.destination_longitude = data["destination_longitude"]
     if "route_factor" in data:
         config.route_factor = data["route_factor"]
+    for via in VIAS:
+        name = f"transport_{via.lower()}"
+        if name in data:
+            setattr(config, name, data[name])
     config.save()
     return _response(budget)
 

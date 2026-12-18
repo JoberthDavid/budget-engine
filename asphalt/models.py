@@ -44,10 +44,24 @@ class AsphaltBudgetConfig(models.Model):
         default=Decimal("1.30"),
         validators=[MinValueValidator(Decimal("1.00")), MaxValueValidator(Decimal("3.00"))],
     )
+    # Composição de transporte do SICRO (R$/t·km) dos materiais asfálticos
+    # por tipo de via, escolhida no orçamento (caminhão tanque, por exemplo).
+    # Vale no lugar do transporte que o SICRO usa para o material; sem ela,
+    # vale o do SICRO, e o SICRO em geral não transporta asfalto nas
+    # composições.
+    transport_ln = models.CharField(max_length=20, blank=True, default="")
+    transport_rp = models.CharField(max_length=20, blank=True, default="")
+    transport_pv = models.CharField(max_length=20, blank=True, default="")
+    transport_fo = models.CharField(max_length=20, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = "asphalt_budget_configs"
+
+    def transports(self) -> dict[str, str]:
+        """Código escolhido por via (só as preenchidas)."""
+        codes = {"LN": self.transport_ln, "RP": self.transport_rp, "PV": self.transport_pv, "FO": self.transport_fo}
+        return {via: code for via, code in codes.items() if code}
 
     def __str__(self):
         return f"Orçamento {self.budget_id}"

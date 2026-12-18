@@ -19,6 +19,7 @@ from decimal import Decimal
 
 from app.models import Budget
 from asphalt.domain import (
+    VIA_NAMES,
     VIAS,
     MaterialFreight,
     MaterialResult,
@@ -74,6 +75,9 @@ class AsphaltReport:
     bdi: BdiInfo | None
     series: IndexSeries | None
     messages: list[str] = field(default_factory=list)
+    # Transporte escolhido no orçamento por via e a data-base dele.
+    transports: dict[str, Transport] = field(default_factory=dict)
+    transport_reference: str | None = None
 
 
 def get_config(budget: Budget) -> AsphaltBudgetConfig:
@@ -142,39 +146,89 @@ def _series(index_id: int | None, port) -> IndexSeries:
     return chosen
 
 
-def _freight(budget: Budget, codes: set[str], origins: list[Origin], messages: list[str]):
-    """Massas, transportes por via e custo unitário de cada transporte (UC-8b)."""
+def transport_reference(budget: Budget) -> str:
+    """Data-base de referência das composições de transporte escolhidas no
+    orçamento: a mais recente das composições do orçamento, ou o mês da
+    data-base monetária."""
+    latest = budget.compositions.order_by("-reference_base_date").values_list("reference_base_date", flat=True).first()
+    return (latest or first_of_month(budget.monetary_base_date)).isoformat()
+
+
+def chosen_transports(budget: Budget, config: AsphaltBudgetConfig, messages: list[str]) -> tuple[dict, str]:
+    """Transporte por via escolhido no orçamento, com a descrição do SICRO."""
+    from input_values.structures import get_composition_source
+
+    codes = config.transports()
+    reference = transport_reference(budget)
+    if not codes:
+        return {}, reference
+    try:
+        found = get_composition_source().structures(sorted(set(codes.values())), reference)
+    except PricebookError as exc:
+        messages.append(str(exc))
+        found = {}
+    chosen = {}
+    for via, code in codes.items():
+        data = found.get(code)
+        if data is None:
+            messages.append(
+                f"Transporte {code} ({VIA_NAMES[via]}) não encontrado no SICRO na data-base {reference[:7]}."
+            )
+            continue
+        chosen[via] = Transport(via=via, code=code, description=str(data.get("generic_description") or ""))
+    return chosen, reference
+
+
+def _freight(
+    budget: Budget,
+    materials_list,
+    origins: list[Origin],
+    messages: list[str],
+    chosen: dict[str, Transport],
+    reference: str,
+):
+    """Massas, transportes por via e custo unitário de cada transporte (UC-8b).
+
+    O transporte escolhido no orçamento vale no lugar do que o SICRO usa
+    para o material; o material que o SICRO não transporta (o asfalto, em
+    geral) fica só com o escolhido, com massa de 1 t por t."""
     from quotations.delivery_service import (
         _prices,
         get_transport_adapter,
         get_unit_masses,
     )
 
+    codes = {material.code for material in materials_list}
     if not codes:
         return {}, {}
     try:
         materials = get_unit_masses().materials(codes, data_base=budget.monetary_base_date.isoformat())
     except PricebookError as exc:
         messages.append(str(exc))
-        return {}, {}
+        materials = {}
 
-    freight = {
-        code: MaterialFreight(
-            mass_per_unit=item.mass_per_unit,
-            transports={
-                via: Transport(via=via, code=option.code, description=option.description)
-                for via, option in item.transports.items()
-            },
-        )
-        for code, item in materials.items()
-    }
+    freight: dict[str, MaterialFreight] = {}
+    needed: set[tuple[str, str]] = set()
     vias = {via for origin in origins for via in VIAS if (origin.km.get(via) or 0) > 0}
-    needed = {
-        (option.code, materials[code].data_base)
-        for code, item in freight.items()
-        for via, option in item.transports.items()
-        if via in vias
-    }
+    for material in materials_list:
+        sicro = materials.get(material.code)
+        if sicro is None and material.unit.strip().lower() != "t":
+            # Sem massa do SICRO só dá para o material medido em t.
+            continue
+        transports = {
+            via: Transport(via=via, code=option.code, description=option.description)
+            for via, option in (sicro.transports.items() if sicro else ())
+        }
+        transports.update(chosen)
+        freight[material.code] = MaterialFreight(
+            mass_per_unit=sicro.mass_per_unit if sicro else Decimal(1),
+            transports=transports,
+        )
+        for via, transport in transports.items():
+            if via not in vias:
+                continue
+            base = reference if via in chosen else sicro.data_base
+            needed.add((transport.code, base))
     prices, errors = _prices(budget, needed, get_transport_adapter())
     messages.extend(errors)
     return freight, prices
@@ -233,8 +287,10 @@ def build_report(budget: Budget) -> AsphaltReport:
             messages.append(str(exc))
             factors = {month: (None, str(exc)) for month in months}
 
-    codes = {material.code for material in materials}
-    freight, transport_prices = _freight(budget, codes, origins, messages)
+    report.transports, report.transport_reference = chosen_transports(budget, config, messages)
+    freight, transport_prices = _freight(
+        budget, materials, origins, messages, report.transports, report.transport_reference
+    )
 
     for material in materials:
         results = []
