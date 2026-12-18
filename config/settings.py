@@ -61,6 +61,7 @@ INSTALLED_APPS = [
     "asphalt.apps.AsphaltConfig",
     "mobilization.apps.MobilizationConfig",
     "fit.apps.FitConfig",
+    "annual_plans.apps.AnnualPlansConfig",
 ]
 
 MIDDLEWARE = [
