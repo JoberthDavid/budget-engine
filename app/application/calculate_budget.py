@@ -52,6 +52,7 @@ class CalculateBudget:
         issues: list[ValidationIssue] = []
         service_results: list[ServiceItemResult] = []
 
+        request = _without_zero_quantities(request, issues)
         issues.extend(_reference_date_conflicts(request))
         request = self._with_transports(request, issues)
         request = self._with_fit(request, issues)
@@ -330,3 +331,29 @@ def _reference_date_conflicts(
 
     return issues
 
+
+
+def _without_zero_quantities(
+    request: BudgetCalculationRequest, issues: list[ValidationIssue]
+) -> BudgetCalculationRequest:
+    """UC-12: tira do cálculo os serviços com quantidade zero, com aviso."""
+    if not request.skip_zero_quantity:
+        return request
+    kept = []
+    for service in request.services:
+        if service.quantity > 0:
+            kept.append(service)
+            continue
+        issues.append(
+            ValidationIssue(
+                code="SERVICE_ITEM_NOT_PLANNED",
+                severity="WARNING",
+                entity="ServiceItem",
+                entity_id=service.id,
+                message=(
+                    f"O serviço {service.code} não tem quantidade nos planos de "
+                    "trabalho e ficou fora do cálculo."
+                ),
+            )
+        )
+    return replace(request, services=tuple(kept))

@@ -40,6 +40,10 @@ class BudgetCalculationRequest:
     services: tuple[ServiceItemInput, ...]
     budget_id: str | None = None
     overrides: dict[str, Any] = field(default_factory=dict)
+    # UC-12: serviço com quantidade zero fica fora do cálculo (aviso) em vez
+    # de impedi-lo. Vale para o orçamento com quantidades dos planos e para o
+    # cálculo de um plano (serviço que o plano não mede).
+    skip_zero_quantity: bool = False
 
 @dataclass(frozen=True)
 class ValidationIssue:

@@ -69,6 +69,7 @@ def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
         methodology=budget.methodology,
         type_system=budget.type_system,
         monetary_base_date=budget.monetary_base_date.isoformat(),
+        skip_zero_quantity=budget.quantity_source == Budget.QuantitySource.WORK_PLANS,
         services=tuple(
             ServiceItemInput(
                 id=str(service.pk),

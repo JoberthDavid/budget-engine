@@ -62,6 +62,12 @@ class Budget(models.Model):
         ACTIVE = "ACTIVE", "Ativo"
         FINALIZED = "FINALIZED", "Finalizado"
 
+    class QuantitySource(models.TextChoices):
+        # Quantidades digitadas no orçamento (como sempre foi).
+        MANUAL = "MANUAL", "Digitadas no orçamento"
+        # UC-12: a quantidade de cada serviço é a soma dos planos de trabalho.
+        WORK_PLANS = "WORK_PLANS", "Soma dos planos de trabalho"
+
     project = models.ForeignKey(
         Project,
         on_delete=models.PROTECT,
@@ -94,6 +100,12 @@ class Budget(models.Model):
         max_length=20,
         choices=Status.choices,
         default=Status.DRAFT,
+    )
+
+    quantity_source = models.CharField(
+        max_length=20,
+        choices=QuantitySource.choices,
+        default=QuantitySource.MANUAL,
     )
 
     created_at = models.DateTimeField(
@@ -158,6 +170,33 @@ class BudgetDomain(models.Model):
         return f"{self.highway} - KM {self.initial_km} ao KM {self.final_km}"
 
 
+class BudgetServiceGroup(models.Model):
+    """Grupo de serviços do orçamento (UC-12).
+
+    Só organiza: não tem quantidade, unidade nem preço. A estrutura (grupos,
+    serviços, composições) é a do orçamento; os planos de trabalho a usam.
+    """
+
+    budget = models.ForeignKey(
+        Budget,
+        on_delete=models.CASCADE,
+        related_name="service_groups",
+    )
+    code = models.CharField(max_length=20)
+    description = models.CharField(max_length=300)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "budget_service_groups"
+        ordering = ["position", "code", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["budget", "code"], name="unique_budget_service_group_code"),
+        ]
+
+    def __str__(self):
+        return f"{self.code} - {self.description}"
+
+
 class BudgetService(models.Model):
     budget = models.ForeignKey(
         Budget,
@@ -186,6 +225,15 @@ class BudgetService(models.Model):
     quantity = models.DecimalField(
         max_digits=20,
         decimal_places=6,
+    )
+
+    # Grupo do serviço (UC-12); vazio = sem grupo.
+    group = models.ForeignKey(
+        BudgetServiceGroup,
+        on_delete=models.SET_NULL,
+        related_name="services",
+        null=True,
+        blank=True,
     )
 
     # Serviço de transporte gerado pelo relatório auxiliar de transportes

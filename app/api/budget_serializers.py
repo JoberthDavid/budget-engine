@@ -7,6 +7,7 @@ from app.models import (
     BudgetComposition,
     BudgetDomain,
     BudgetService,
+    BudgetServiceGroup,
     Project,
 )
 
@@ -159,11 +160,33 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
         return value
 
 
+class BudgetServiceGroupSerializer(serializers.ModelSerializer):
+    """Grupo de serviços (UC-12): código único no orçamento."""
+
+    class Meta:
+        model = BudgetServiceGroup
+        fields = ("id", "code", "description", "position")
+        read_only_fields = ("id",)
+        validators = []
+
+    def validate_code(self, value):
+        value = value.strip()
+        budget = self.context["budget"]
+        others = budget.service_groups.filter(code=value)
+        if self.instance is not None:
+            others = others.exclude(pk=self.instance.pk)
+        if others.exists():
+            raise serializers.ValidationError(f"Já há um grupo {value} neste orçamento.")
+        return value
+
+
 class BudgetServiceSerializer(serializers.ModelSerializer):
     compositions = BudgetCompositionSerializer(
         many=True,
         read_only=True,
     )
+    # Grupo do serviço (UC-12); null = sem grupo.
+    group_id = serializers.IntegerField(required=False, allow_null=True)
 
     class Meta:
         model = BudgetService
@@ -174,10 +197,31 @@ class BudgetServiceSerializer(serializers.ModelSerializer):
             "description",
             "unit",
             "quantity",
+            "group_id",
             "generated_transport_code",
             "compositions",
         )
         read_only_fields = ("id", "label", "generated_transport_code", "compositions")
+
+    def validate_quantity(self, value):
+        """UC-12: com as quantidades vindas dos planos, não se digita quantidade."""
+        budget = self.context.get("budget") or getattr(self.instance, "budget", None)
+        if budget is None or budget.quantity_source != Budget.QuantitySource.WORK_PLANS:
+            return value
+        current = self.instance.quantity if self.instance is not None else 0
+        if value != current:
+            raise serializers.ValidationError(
+                "A quantidade deste orçamento é a soma dos planos de trabalho: altere-a nos planos."
+            )
+        return value
+
+    def validate_group_id(self, value):
+        if value is None:
+            return value
+        budget = self.context.get("budget") or getattr(self.instance, "budget", None)
+        if budget is None or not budget.service_groups.filter(pk=value).exists():
+            raise serializers.ValidationError("O grupo informado não pertence a este orçamento.")
+        return value
 
 
 # Campos que definem a base de preços: mudá-los muda todos os valores.
@@ -215,6 +259,7 @@ class BudgetSerializer(serializers.ModelSerializer):
             "type_system",
             "monetary_base_date",
             "status",
+            "quantity_source",
             "domains",
             "created_at",
             "updated_at",
@@ -285,6 +330,12 @@ class BudgetSerializer(serializers.ModelSerializer):
 
         instance.save()
 
+        # UC-12: passando a somar os planos, as quantidades já mudam.
+        if instance.quantity_source == Budget.QuantitySource.WORK_PLANS:
+            from work_plans.application import sync_budget_quantities
+
+            sync_budget_quantities(instance)
+
         # A lista de trechos, quando enviada, substitui a anterior.
         if domains is not None:
             self._replace_domains(instance, domains)
@@ -351,6 +402,7 @@ class BudgetBDISerializer(serializers.ModelSerializer):
 
 class BudgetDetailSerializer(BudgetSerializer):
     services = BudgetServiceSerializer(many=True, read_only=True)
+    service_groups = BudgetServiceGroupSerializer(many=True, read_only=True)
     bdis = BudgetBDISerializer(
         source="budget_bdis",
         many=True,
@@ -361,7 +413,7 @@ class BudgetDetailSerializer(BudgetSerializer):
     ner = serializers.SerializerMethodField()
 
     class Meta(BudgetSerializer.Meta):
-        fields = BudgetSerializer.Meta.fields + ("services", "bdis", "ner")
+        fields = BudgetSerializer.Meta.fields + ("services", "service_groups", "bdis", "ner")
 
     def get_ner(self, budget):
         workload = getattr(budget, "mowing_workload", None)

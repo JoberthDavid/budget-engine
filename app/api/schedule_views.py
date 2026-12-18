@@ -129,25 +129,11 @@ def _issue_data(issue) -> dict:
     }
 
 
-def _schedule_response(budget: Budget) -> Response:
-    schedule = BudgetSchedule.objects.filter(budget=budget).first()
-    if schedule is None:
-        return Response(
-            {
-                "budget_id": budget.pk,
-                "budget_status": budget.status,
-                "monetary_base_date": budget.monetary_base_date.isoformat(),
-                "schedule": None,
-                "issues": [],
-            }
-        )
-
-    duration = schedule.duration_months
-    stored = _stored_percentages(schedule)
-
-    calculation_id, calculated, issues = get_calculate_budget().execute(
-        budget_calculation_request(budget)
-    )
+def schedule_block(header, services, stored: dict, calculated, quantities: dict | None = None) -> dict:
+    """Bloco "schedule" da resposta: meses, serviços (percentuais e valores)
+    e totais. Usado pelo cronograma do orçamento e pelo do plano de trabalho
+    (UC-12), que passa as quantidades do plano em `quantities`."""
+    duration = header.duration_months
     calculated_services = (
         {service.id: service for service in calculated.services}
         if calculated is not None
@@ -156,7 +142,7 @@ def _schedule_response(budget: Budget) -> Response:
 
     rows: list[ScheduleServiceRow] = []
     defaults: dict[int, bool] = {}
-    for service in budget.services.all():
+    for service in services:
         percentages = stored.get(service.pk)
         defaults[service.pk] = percentages is None or len(percentages) != duration
         if defaults[service.pk]:
@@ -177,7 +163,7 @@ def _schedule_response(budget: Budget) -> Response:
                 code=service.code,
                 description=service.description,
                 unit=service.unit,
-                quantity=service.quantity,
+                quantity=(quantities or {}).get(service.pk, service.quantity),
                 total_value=total_value,
                 percentages=tuple(percentages),
                 values=values,
@@ -185,47 +171,79 @@ def _schedule_response(budget: Budget) -> Response:
         )
 
     totals = build_totals(rows, duration) if calculated is not None else None
+    return {
+        "duration_months": duration,
+        "start_month": header.start_month.isoformat(),
+        "updated_at": header.updated_at.isoformat(),
+        "months": [
+            {"number": m.number, "date": m.date.isoformat(), "label": m.label}
+            for m in schedule_months(header.start_month, duration)
+        ],
+        "services": [
+            {
+                "service_id": row.service_id,
+                "code": row.code,
+                "description": row.description,
+                "unit": row.unit,
+                "quantity": row.quantity,
+                "total_value": row.total_value,
+                "percentages": list(row.percentages),
+                "values": list(row.values) if row.values is not None else None,
+                "default_distribution": defaults[row.service_id],
+            }
+            for row in rows
+        ],
+        "totals": totals_data(totals),
+    }
 
+
+def totals_data(totals) -> dict | None:
+    if totals is None:
+        return None
+    return {
+        "total_value": totals.total_value,
+        "monthly_average": totals.monthly_average,
+        "monthly_values": list(totals.monthly_values),
+        "monthly_percentages": list(totals.monthly_percentages),
+        "accumulated_values": list(totals.accumulated_values),
+        "accumulated_percentages": list(totals.accumulated_percentages),
+    }
+
+
+def issue_data(issue) -> dict:
+    return _issue_data(issue)
+
+
+def _schedule_response(budget: Budget) -> Response:
+    if budget.quantity_source == Budget.QuantitySource.WORK_PLANS:
+        # UC-12: o cronograma do orçamento é a soma dos cronogramas dos planos.
+        from work_plans.schedule import aggregated_budget_schedule
+
+        return Response(_decimals_as_strings(aggregated_budget_schedule(budget)))
+
+    schedule = BudgetSchedule.objects.filter(budget=budget).first()
+    if schedule is None:
+        return Response(
+            {
+                "budget_id": budget.pk,
+                "budget_status": budget.status,
+                "monetary_base_date": budget.monetary_base_date.isoformat(),
+                "schedule": None,
+                "issues": [],
+            }
+        )
+
+    calculation_id, calculated, issues = get_calculate_budget().execute(
+        budget_calculation_request(budget)
+    )
     data = {
         "budget_id": budget.pk,
         "budget_status": budget.status,
         "calculation_id": calculation_id,
         "monetary_base_date": budget.monetary_base_date.isoformat(),
-        "schedule": {
-            "duration_months": duration,
-            "start_month": schedule.start_month.isoformat(),
-            "updated_at": schedule.updated_at.isoformat(),
-            "months": [
-                {"number": m.number, "date": m.date.isoformat(), "label": m.label}
-                for m in schedule_months(schedule.start_month, duration)
-            ],
-            "services": [
-                {
-                    "service_id": row.service_id,
-                    "code": row.code,
-                    "description": row.description,
-                    "unit": row.unit,
-                    "quantity": row.quantity,
-                    "total_value": row.total_value,
-                    "percentages": list(row.percentages),
-                    "values": list(row.values) if row.values is not None else None,
-                    "default_distribution": defaults[row.service_id],
-                }
-                for row in rows
-            ],
-            "totals": (
-                {
-                    "total_value": totals.total_value,
-                    "monthly_average": totals.monthly_average,
-                    "monthly_values": list(totals.monthly_values),
-                    "monthly_percentages": list(totals.monthly_percentages),
-                    "accumulated_values": list(totals.accumulated_values),
-                    "accumulated_percentages": list(totals.accumulated_percentages),
-                }
-                if totals is not None
-                else None
-            ),
-        },
+        "schedule": schedule_block(
+            schedule, list(budget.services.all()), _stored_percentages(schedule), calculated
+        ),
         "issues": [_issue_data(issue) for issue in issues],
     }
     return Response(_decimals_as_strings(data))
@@ -294,6 +312,12 @@ def budget_schedule(request, budget_id):
 
     if budget.status == Budget.Status.FINALIZED:
         return Response({"detail": FINALIZED_DETAIL}, status=status.HTTP_409_CONFLICT)
+
+    if budget.quantity_source == Budget.QuantitySource.WORK_PLANS:
+        return Response(
+            {"detail": "O cronograma deste orçamento é a soma dos cronogramas dos planos de trabalho: altere-os nos planos."},
+            status=status.HTTP_409_CONFLICT,
+        )
 
     if request.method == "DELETE":
         BudgetSchedule.objects.filter(budget=budget).delete()

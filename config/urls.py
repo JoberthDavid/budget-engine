@@ -34,6 +34,14 @@ from quotations.api.views import (
 )
 from mobilization.api.views import budget_mobilization
 from fit.api.views import budget_fit
+from work_plans.api.views import (
+    budget_work_plans,
+    work_plan_calculation,
+    work_plan_detail,
+    work_plan_schedule,
+    work_plan_services,
+)
+from app.api.group_views import budget_service_groups, service_group_detail
 from transports.api.views import (
     budget_composition_transport,
     budget_transport_routes,
@@ -102,6 +110,13 @@ urlpatterns = [
     ),
     path("budgets/<int:budget_id>/mobilization", budget_mobilization, name="budget-mobilization"),
     path("budgets/<int:budget_id>/fit", budget_fit, name="budget-fit"),
+    path("budgets/<int:budget_id>/service-groups", budget_service_groups, name="budget-service-groups"),
+    path("service-groups/<int:group_id>", service_group_detail, name="service-group-detail"),
+    path("budgets/<int:budget_id>/work-plans", budget_work_plans, name="budget-work-plans"),
+    path("work-plans/<int:plan_id>", work_plan_detail, name="work-plan-detail"),
+    path("work-plans/<int:plan_id>/services", work_plan_services, name="work-plan-services"),
+    path("work-plans/<int:plan_id>/calculation", work_plan_calculation, name="work-plan-calculation"),
+    path("work-plans/<int:plan_id>/schedule", work_plan_schedule, name="work-plan-schedule"),
     path("budgets/<int:budget_id>/comments", budget_comments, name="budget-comments"),
     path(
         "budgets/<int:budget_id>/comments/<int:comment_id>",

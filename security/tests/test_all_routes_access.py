@@ -15,7 +15,8 @@ from django.test import TestCase
 from django.urls import URLPattern, URLResolver, get_resolver
 from rest_framework.test import APIClient
 
-from app.models import Budget, BudgetComment, BudgetComposition, BudgetService, Project
+from app.models import Budget, BudgetComment, BudgetComposition, BudgetService, BudgetServiceGroup, Project
+from work_plans.models import WorkPlan
 from bdi.models import BDI, BDIMethod, BudgetBDI
 from security.permissions import HasScope
 
@@ -75,6 +76,8 @@ class AllRoutesAccessTests(TestCase):
         bdi = BDI.objects.create(name="BDI", slug="bdi", method=BDIMethod.objects.create(method="SICRO"))
         budget_bdi = BudgetBDI.objects.create(budget=budget, bdi=bdi)
         comment = BudgetComment.objects.create(budget=budget, text="x", author_user_id=3)
+        group = BudgetServiceGroup.objects.create(budget=budget, code="01", description="G")
+        plan = WorkPlan.objects.create(budget=budget, name="2026", start_date="2026-01-01", end_date="2026-12-31")
 
         # Valor de cada id da URL: o objeto do projeto alheio.
         self.ids = {
@@ -85,6 +88,8 @@ class AllRoutesAccessTests(TestCase):
             "budget_bdi_id": budget_bdi.pk,
             "comment_id": comment.pk,
             "link_id": 999999,
+            "group_id": group.pk,
+            "plan_id": plan.pk,
         }
         self.budget = budget
         self.outsider = client_for(1)
@@ -128,6 +133,8 @@ class AllRoutesAccessTests(TestCase):
                 continue
             if name in {"budget-composition-transport", "budget-quotation-detail"}:
                 continue  # ids fictícios no teste
+            if name == "work-plan-calculation":
+                continue  # chama o composition-engine
             response = self.owner.get(self._url(path))
             if response.status_code == 404:
                 failures.append(f"GET {self._url(path)} ({name})")

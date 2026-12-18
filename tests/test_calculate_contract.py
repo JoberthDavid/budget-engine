@@ -1,3 +1,4 @@
+import pytest
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -466,6 +467,7 @@ def test_calculate_rejects_invalid_type_system():
     assert response.json()["code"] == "INVALID_REQUEST"
 
 
+@pytest.mark.django_db  # UC-12: lê a fonte das quantidades do orçamento gravado
 def test_calculate_maps_bdi_and_returns_prices():
     budget = CalculatedBudget(
         id="10",

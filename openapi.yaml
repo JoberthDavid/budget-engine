@@ -815,6 +815,220 @@ paths:
           description: Removida.
         '409':
           description: Orçamento finalizado.
+  /budgets/{budget_id}/service-groups:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    post:
+      summary: Cria um grupo de serviços no orçamento (UC-12)
+      operationId: createBudgetServiceGroup
+      description: >
+        Grupos organizam os serviços do orçamento; os planos de trabalho usam a
+        mesma estrutura. O serviço aponta para o grupo pelo group_id (POST/PATCH
+        do serviço) e o detalhe do orçamento lista service_groups. Código único
+        no orçamento. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BudgetServiceGroup'}
+      responses:
+        '201':
+          description: Grupo criado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BudgetServiceGroup'}
+        '400': {description: Dados inválidos ou código repetido.}
+        '409': {description: Orçamento finalizado.}
+  /service-groups/{group_id}:
+    parameters:
+      - {name: group_id, in: path, required: true, schema: {type: integer}}
+    patch:
+      summary: Altera um grupo de serviços
+      operationId: updateBudgetServiceGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BudgetServiceGroup'}
+      responses:
+        '200':
+          description: Grupo alterado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BudgetServiceGroup'}
+        '409': {description: Orçamento finalizado.}
+    delete:
+      summary: Exclui um grupo de serviços (os serviços ficam sem grupo)
+      operationId: deleteBudgetServiceGroup
+      responses:
+        '204': {description: Excluído.}
+        '409': {description: Orçamento finalizado.}
+  /budgets/{budget_id}/work-plans:
+    parameters:
+      - {name: budget_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Planos de trabalho do orçamento (UC-12)
+      operationId: listWorkPlans
+      description: >
+        Estrutura do orçamento (grupos, serviços, composições), fonte das
+        quantidades do orçamento (quantity_source; com WORK_PLANS a quantidade
+        de cada serviço é a soma dos planos, e o PATCH do serviço recusa
+        quantidade), NER vinculado e a lista de planos. Escopo
+        budgets:budgets:read.
+      responses:
+        '200':
+          description: Estrutura e planos.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkPlans'}
+    post:
+      summary: Cria um plano de trabalho
+      operationId: createWorkPlan
+      description: >
+        Nome único no orçamento, início e fim obrigatórios. mode REPEAT usa as
+        medições de source_plan_id (mesmo orçamento) e conta de novo na soma.
+        Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkPlanInput'}
+      responses:
+        '201':
+          description: Plano criado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkPlanDetail'}
+        '400': {description: Dados inválidos.}
+        '409': {description: Orçamento finalizado.}
+  /work-plans/{plan_id}:
+    parameters:
+      - {name: plan_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Plano de trabalho com as medições
+      operationId: getWorkPlan
+      description: >
+        Quantidade do serviço = inventário × esforço (digitado ou o NER do
+        orçamento) ou a quantidade direta, em 4 casas; quantidade da composição
+        = quantidade do serviço × fator. Medições herdadas da repetição vêm com
+        inherited=true. Escopo budgets:budgets:read.
+      responses:
+        '200':
+          description: Plano.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkPlanDetail'}
+    patch:
+      summary: Altera o plano
+      operationId: updateWorkPlan
+      description: >
+        Repetição → medições próprias copia as do plano repetido; medições
+        próprias → repetição apaga as do plano. Escopo budgets:budgets:update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WorkPlanInput'}
+      responses:
+        '200':
+          description: Plano alterado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkPlanDetail'}
+        '400': {description: Dados inválidos.}
+        '409': {description: Orçamento finalizado.}
+    delete:
+      summary: Exclui o plano
+      operationId: deleteWorkPlan
+      description: Planos que o repetiam ficam com cópia das medições. Responde a lista de planos.
+      responses:
+        '200':
+          description: Lista atualizada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkPlans'}
+        '409': {description: Orçamento finalizado.}
+  /work-plans/{plan_id}/services:
+    parameters:
+      - {name: plan_id, in: path, required: true, schema: {type: integer}}
+    put:
+      summary: Grava as medições do plano
+      operationId: putWorkPlanServices
+      description: >
+        Grava só os serviços enviados; {"service_id", "remove": true} tira a
+        medição. Plano que repete outro responde 409. A resposta traz
+        budget_quantities_changed (serviços do orçamento cuja soma mudou).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [services]
+              properties:
+                services:
+                  type: array
+                  items:
+                    type: object
+                    required: [service_id]
+                    properties:
+                      service_id: {type: integer}
+                      remove: {type: boolean}
+                      quantity_mode: {type: string, enum: [INVENTORY_X_EFFORT, DIRECT]}
+                      inventory_quantity: {type: string}
+                      inventory_unit: {type: string}
+                      effort_source: {type: string, enum: [MANUAL, NER]}
+                      effort_level: {type: string}
+                      effort_unit: {type: string}
+                      direct_quantity: {type: string}
+                      justification: {type: string}
+      responses:
+        '200':
+          description: Plano atualizado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkPlanDetail'}
+        '400': {description: Dados inválidos ou serviço fora do orçamento.}
+        '409': {description: Orçamento finalizado ou plano em repetição.}
+  /work-plans/{plan_id}/calculation:
+    parameters:
+      - {name: plan_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Cálculo do orçamento com as quantidades do plano
+      operationId: calculateWorkPlan
+      description: >
+        Mesma resposta de POST /budgets/calculate. Composições, BDI, FIT e
+        transportes são os do orçamento; serviços que o plano não mede ficam
+        fora (aviso SERVICE_ITEM_NOT_PLANNED).
+      responses:
+        '200': {description: Cálculo do plano.}
+  /work-plans/{plan_id}/schedule:
+    parameters:
+      - {name: plan_id, in: path, required: true, schema: {type: integer}}
+    get:
+      summary: Cronograma do plano (1:1)
+      operationId: getWorkPlanSchedule
+      description: >
+        Como o cronograma do orçamento (UC-06), só com os serviços que o plano
+        mede e o valor de cada um pelo cálculo do plano. Sem cronograma,
+        schedule null. Com o orçamento em quantity_source=WORK_PLANS,
+        GET /budgets/{id}/schedule devolve a soma, mês a mês do calendário, dos
+        cronogramas dos planos (aggregated=true) e o PUT/DELETE dele responde 409.
+      responses:
+        '200': {description: Cronograma do plano.}
+    put:
+      summary: Grava o cronograma do plano
+      operationId: putWorkPlanSchedule
+      description: Mesmo corpo do cronograma do orçamento; só serviços medidos no plano.
+      responses:
+        '200': {description: Cronograma gravado.}
+        '400': {description: Percentuais inválidos ou serviço não medido.}
+        '409': {description: Orçamento finalizado.}
+    delete:
+      summary: Apaga o cronograma do plano
+      operationId: deleteWorkPlanSchedule
+      responses:
+        '204': {description: Apagado.}
 components:
   schemas:
     BudgetMobilizationReport:
@@ -921,6 +1135,83 @@ components:
         issues:
           type: array
           items: {type: object, properties: {code: {type: string}, severity: {type: string}, entity_id: {type: string}, message: {type: string}}}
+    BudgetServiceGroup:
+      type: object
+      properties:
+        id: {type: integer, readOnly: true}
+        code: {type: string, maxLength: 20}
+        description: {type: string}
+        position: {type: integer}
+    WorkPlanInput:
+      type: object
+      properties:
+        name: {type: string, example: "2026"}
+        start_date: {type: string, format: date}
+        end_date: {type: string, format: date}
+        mode: {type: string, enum: [INDEPENDENT, REPEAT]}
+        source_plan_id: {type: integer, nullable: true}
+    WorkPlanSummary:
+      type: object
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        start_date: {type: string, format: date}
+        end_date: {type: string, format: date}
+        mode: {type: string}
+        source_plan_id: {type: integer, nullable: true}
+        source_plan_name: {type: string, nullable: true}
+        measured_services: {type: integer}
+        has_schedule: {type: boolean}
+    WorkPlans:
+      type: object
+      properties:
+        budget_id: {type: integer}
+        budget_status: {type: string}
+        quantity_source: {type: string, enum: [MANUAL, WORK_PLANS]}
+        ner: {type: number, nullable: true}
+        groups: {type: array, items: {$ref: '#/components/schemas/BudgetServiceGroup'}}
+        services:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer}
+              group_id: {type: integer, nullable: true}
+              code: {type: string}
+              description: {type: string}
+              unit: {type: string}
+              quantity: {type: string}
+              compositions: {type: array, items: {type: object, properties: {id: {type: integer}, composition_id: {type: string}, reference_base_date: {type: string}, factor: {type: string}}}}
+        plans: {type: array, items: {$ref: '#/components/schemas/WorkPlanSummary'}}
+        budget_quantities_changed: {type: array, items: {type: integer}}
+    WorkPlanDetail:
+      allOf:
+        - {$ref: '#/components/schemas/WorkPlans'}
+        - type: object
+          properties:
+            plan:
+              allOf:
+                - {$ref: '#/components/schemas/WorkPlanSummary'}
+                - type: object
+                  properties:
+                    measurements:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          service_id: {type: integer}
+                          inherited: {type: boolean}
+                          quantity_mode: {type: string}
+                          inventory_quantity: {type: string}
+                          inventory_unit: {type: string}
+                          effort_source: {type: string}
+                          effort_level: {type: string}
+                          effort_unit: {type: string}
+                          direct_quantity: {type: string}
+                          justification: {type: string}
+                          quantity: {type: string}
+                          compositions: {type: array, items: {type: object, properties: {id: {type: integer}, quantity: {type: string}}}}
+            issues: {type: array, items: {type: object}}
     MobilizationTransporter:
       type: object
       properties:
@@ -1240,6 +1531,16 @@ components:
         budget_status: {type: string, enum: [DRAFT, ACTIVE, FINALIZED]}
         calculation_id: {type: string}
         monetary_base_date: {type: string, format: date}
+        aggregated:
+          type: boolean
+          description: >
+            true quando o orçamento usa quantity_source=WORK_PLANS: o cronograma
+            é a soma, mês a mês do calendário, dos cronogramas dos planos de
+            trabalho (somente leitura; issue WORK_PLAN_WITHOUT_SCHEDULE para plano
+            sem cronograma).
+        plans:
+          type: array
+          items: {type: object, properties: {plan_id: {type: integer}, name: {type: string}, start_month: {type: string, nullable: true}, duration_months: {type: integer, nullable: true}, total_value: {type: string, nullable: true}}}
         schedule:
           oneOf:
             - $ref: '#/components/schemas/BudgetSchedule'
@@ -1450,6 +1751,12 @@ components:
     BudgetCalculationRequest:
       type: object
       required: [project_id, source_file_uf, methodology, type_system, monetary_base_date, services]
+      description: >
+        Orçamento gravado com quantity_source=WORK_PLANS (quantidade = soma dos
+        planos de trabalho, UC-12): serviço com quantidade zero fica fora do
+        cálculo com o aviso SERVICE_ITEM_NOT_PLANNED em vez do erro
+        SERVICE_ITEM_ZERO_QUANTITY. A fonte das quantidades e o group_id do
+        serviço são gravados no PATCH do orçamento e do serviço.
       properties:
         project_id:
           type: string

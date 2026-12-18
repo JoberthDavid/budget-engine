@@ -65,6 +65,13 @@ def _response(budget, workload):
     )
 
 
+def _sync_work_plans(budget):
+    """UC-12: medições com esforço pelo NER mudam junto com o NER."""
+    from work_plans.application import sync_budget_quantities
+
+    sync_budget_quantities(budget)
+
+
 @api_view(["GET", "PUT", "DELETE"])
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasBudgetNERScope])
@@ -84,6 +91,7 @@ def budget_ner(request, budget_id):
     if request.method == "DELETE":
         if workload is not None:
             workload.delete()
+            _sync_work_plans(budget)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     serializer = BudgetNERLinkSerializer(data=request.data)
@@ -96,5 +104,6 @@ def budget_ner(request, budget_id):
         budget=budget,
         defaults={"calculation": calculation, "location_id": calculation.location_id},
     )
+    _sync_work_plans(budget)
 
     return _response(budget, workload)

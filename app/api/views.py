@@ -1,3 +1,4 @@
+from dataclasses import replace
 from functools import lru_cache
 
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
@@ -11,6 +12,7 @@ from app.api.serializers import (
     BudgetCalculationResponseSerializer,
 )
 from app.application.calculate_budget import CalculateBudget
+from app.models import Budget
 from security.access import check_budget
 from security.authentication import ManifoldJWTAuthentication
 from security.permissions import HasScope
@@ -59,10 +61,25 @@ def calculate_budget(request):
         request_serializer.validated_data
     )
 
+    # UC-12: orçamento com quantidades dos planos deixa de fora (com aviso)
+    # os serviços que nenhum plano mede.
+    saved = (
+        Budget.objects.filter(pk=calculation_request.budget_id).first()
+        if str(calculation_request.budget_id or "").isdigit()
+        else None
+    )
+    if saved is not None and saved.quantity_source == Budget.QuantitySource.WORK_PLANS:
+        calculation_request = replace(calculation_request, skip_zero_quantity=True)
+
     calculation_id, budget, issues = get_calculate_budget().execute(
         calculation_request
     )
 
+    return Response(calculation_response_data(calculation_id, budget, issues))
+
+
+def calculation_response_data(calculation_id, budget, issues) -> dict:
+    """Resposta do cálculo (também usada pelo cálculo de um plano de trabalho)."""
     budget_data = None
 
     if budget is not None:
@@ -108,7 +125,7 @@ def calculate_budget(request):
             ],
         }
 
-    response_data = BudgetCalculationResponseSerializer(
+    return BudgetCalculationResponseSerializer(
         {
             "calculation_id": calculation_id,
             "budget": budget_data,
@@ -125,4 +142,4 @@ def calculate_budget(request):
         }
     ).data
 
-    return Response(response_data)
+
