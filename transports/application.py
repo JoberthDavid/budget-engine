@@ -116,11 +116,29 @@ def load_factors(
         }
     )
     factors: dict[Key, list[TransportFactor]] = {}
+    issues: list[ValidationIssue] = []
+
+    # UC-19: a composição própria não existe no SICRO, e a consulta dos
+    # fatores ainda não recebe a estrutura dela: fica sem transporte, com aviso.
+    from own_items.compositions import budget_compositions
+
+    own = {item.code for item in budget_compositions(budget)}
+    for code in sorted({key[0] for key in keys} & own):
+        issues.append(
+            ValidationIssue(
+                code="OWN_COMPOSITION_TRANSPORTS",
+                severity="WARNING",
+                entity="CompositionItem",
+                entity_id=code,
+                message=f"Composição própria {code}: os transportes dela ainda não entram no custo.",
+            )
+        )
+    keys = [key for key in keys if key[0] not in own]
+
     if cache is not None and not refresh:
         factors.update(cache.get_many(keys))
 
     missing = [key for key in keys if key not in factors]
-    issues: list[ValidationIssue] = []
 
     def fetch(key: Key):
         try:

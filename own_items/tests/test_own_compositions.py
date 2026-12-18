@@ -179,3 +179,19 @@ class OwnCompositionCalculationTests(OwnCompositionBase):
             format="json",
         )
         self.assertEqual(ok.status_code, 200, ok.content)
+
+    def test_transportes_da_composicao_propria_ficam_de_fora_com_aviso(self):
+        from transports.application import load_factors, stored_services
+
+        class Port:
+            calls = []
+
+            def transport_factors(self, **kwargs):
+                self.calls.append(kwargs["composition_id"])
+                return []
+
+        port = Port()
+        factors, issues = load_factors(self.budget, stored_services(self.budget), port)
+        self.assertEqual(port.calls, [])
+        self.assertEqual(factors, {})
+        self.assertEqual([(issue.code, issue.severity) for issue in issues], [("OWN_COMPOSITION_TRANSPORTS", "WARNING")])
