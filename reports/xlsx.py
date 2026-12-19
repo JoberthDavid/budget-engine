@@ -35,17 +35,24 @@ FORMATS = {
     "km": "#,##0.000",
 }
 
-INK = "1F2933"
-HEADER_FILL = PatternFill("solid", fgColor="E4E7EB")
-TOTAL_FILL = PatternFill("solid", fgColor="F5F7FA")
-SERVICE_FILL = PatternFill("solid", fgColor="F0F4F8")
-THIN = Side(style="thin", color="CBD2D9")
-BOX = Border(top=THIN, bottom=THIN, left=THIN, right=THIN)
-TITLE_FONT = Font(bold=True, size=14, color=INK)
-HEADING_FONT = Font(bold=True, size=12, color=INK)
-BOLD = Font(bold=True, color=INK)
-MUTED = Font(italic=True, color="616E7C")
-LINK = Font(color="1F4E8C", underline="single")
+INK = "17365D"
+NAVY = "123B63"
+BLUE = "2F75B5"
+HEADER_FILL = PatternFill("solid", fgColor="D9E5F4")
+TOTAL_FILL = PatternFill("solid", fgColor="E8EDF3")
+SERVICE_FILL = PatternFill("solid", fgColor="F1F5F9")
+STRIPE_FILL = PatternFill("solid", fgColor="F8FAFC")
+GRAND_TOTAL_FILL = PatternFill("solid", fgColor="D9E5F4")
+THIN = Side(style="hair", color="D6DEE8")
+ACCENT = Side(style="thin", color=BLUE)
+BODY_BORDER = Border(bottom=THIN)
+HEADER_BORDER = Border(bottom=ACCENT)
+TOTAL_BORDER = Border(top=ACCENT, bottom=THIN)
+TITLE_FONT = Font(bold=True, size=16, color=NAVY, name="Aptos Display")
+HEADING_FONT = Font(bold=True, size=11, color=NAVY, name="Aptos")
+BOLD = Font(bold=True, color=INK, name="Aptos")
+MUTED = Font(size=9, italic=True, color="64748B", name="Aptos")
+LINK = Font(color=BLUE, underline="single", name="Aptos")
 
 
 @dataclass(frozen=True)
@@ -68,7 +75,10 @@ class Sheet:
     def __init__(self, workbook: Workbook, title: str):
         self.ws = workbook.create_sheet(title[:31])
         self.row = 1
+        self.report_context = getattr(workbook, "report_context", "")
         self.ws.sheet_view.showGridLines = False
+        self.ws.sheet_view.zoomScale = 90
+        self.ws.sheet_properties.tabColor = BLUE
 
     def repeat_header(self, header: int, columns: int = 1) -> None:
         """Cabeçalho da tabela principal fixo na tela e repetido em cada
@@ -77,21 +87,37 @@ class Sheet:
         self.ws.print_title_rows = f"{header}:{header}"
 
     def title(self, text: str, subtitle: str = "") -> None:
-        self.ws.cell(self.row, 1, text).font = TITLE_FONT
+        title = self.ws.cell(self.row, 1, text)
+        title.font = TITLE_FONT
+        title.alignment = Alignment(vertical="center")
+        self.ws.row_dimensions[self.row].height = 26
         self.row += 1
         if subtitle:
-            self.ws.cell(self.row, 1, subtitle).font = MUTED
+            subtitle_cell = self.ws.cell(self.row, 1, subtitle)
+            subtitle_cell.font = MUTED
+            subtitle_cell.alignment = Alignment(vertical="center")
+            self.row += 1
+        if self.report_context:
+            context = self.ws.cell(self.row, 1, self.report_context)
+            context.font = MUTED
+            context.alignment = Alignment(vertical="center")
             self.row += 1
         self.row += 1
 
     def heading(self, text: str):
         cell = self.ws.cell(self.row, 1, text)
         cell.font = HEADING_FONT
+        cell.fill = SERVICE_FILL
+        cell.border = HEADER_BORDER
+        cell.alignment = Alignment(vertical="center")
+        self.ws.row_dimensions[self.row].height = 19
         self.row += 1
         return cell
 
     def note(self, text: str) -> None:
-        self.ws.cell(self.row, 1, text).font = MUTED
+        cell = self.ws.cell(self.row, 1, text)
+        cell.font = MUTED
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
         self.row += 1
 
     def blank(self, count: int = 1) -> None:
@@ -106,7 +132,7 @@ class Sheet:
             cell = self.ws.cell(self.row, value_column, _value(value, fmt))
             if FORMATS.get(fmt):
                 cell.number_format = FORMATS[fmt]
-            cell.alignment = Alignment(horizontal="left")
+            cell.alignment = Alignment(horizontal="left" if fmt == "text" else "right")
             self.row += 1
         self.row += 1
 
@@ -117,25 +143,31 @@ class Sheet:
             cell = self.ws.cell(self.row, index, column.header)
             cell.font = BOLD
             cell.fill = HEADER_FILL
-            cell.border = BOX
-            cell.alignment = Alignment(wrap_text=True, vertical="center")
+            cell.border = HEADER_BORDER
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        self.ws.row_dimensions[self.row].height = 30
         self.row += 1
         for position, values in enumerate(rows):
             fill = (fills or {}).get(position)
+            if fill is None and position % 2 == 1:
+                fill = STRIPE_FILL
             self._row(columns, values, first_column, fill=fill)
         if total is not None:
-            self._row(columns, total, first_column, fill=TOTAL_FILL, bold=True)
+            self._row(columns, total, first_column, fill=GRAND_TOTAL_FILL, bold=True, total=True)
         self.row += 1
         return header_row
 
-    def _row(self, columns, values, first_column, *, fill=None, bold=False) -> None:
+    def _row(self, columns, values, first_column, *, fill=None, bold=False, total=False) -> None:
         for index, (column, value) in enumerate(zip(columns, values), start=first_column):
             cell = self.ws.cell(self.row, index, _value(value, column.fmt))
-            cell.border = BOX
+            cell.border = TOTAL_BORDER if total else BODY_BORDER
             if FORMATS.get(column.fmt):
                 cell.number_format = FORMATS[column.fmt]
-            if column.fmt == "text":
-                cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.alignment = Alignment(
+                horizontal="left" if column.fmt == "text" else "right",
+                vertical="top" if column.fmt == "text" else "center",
+                wrap_text=column.fmt == "text",
+            )
             if fill is not None:
                 cell.fill = fill
             if bold:
@@ -411,9 +443,14 @@ def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list) -> int:
 
     total = sheet.ws.cell(sheet.row, 2, "Custo unitário total (R$)")
     total.font = BOLD
+    total.fill = GRAND_TOTAL_FILL
+    total.border = TOTAL_BORDER
     value = sheet.ws.cell(sheet.row, 4, _value(result.get("unit_cost"), "money"))
     value.number_format = FORMATS["money"]
     value.font = BOLD
+    value.fill = GRAND_TOTAL_FILL
+    value.border = TOTAL_BORDER
+    value.alignment = Alignment(horizontal="right")
     sheet.row += 1
     applied = [*(result.get("input_values_applied") or []), *(result.get("compositions_applied") or [])]
     if applied:
@@ -793,6 +830,12 @@ def build(data: ReportData) -> bytes:
     workbook.remove(workbook.active)
     workbook.properties.title = f"Relatório do orçamento {data.budget.pk}"
     workbook.properties.creator = "Orçamento Infra"
+    budget = data.budget
+    workbook.report_context = (
+        f"{budget.project.code} · {budget.source_file_uf.upper()} · "
+        f"Data-base {budget.monetary_base_date:%m/%Y} · "
+        f"{budget.get_methodology_display()} · {budget.get_type_system_display()}"
+    )
 
     summary = Sheet(workbook, "Resumo")
     spreadsheet = Sheet(workbook, "Orçamento")
