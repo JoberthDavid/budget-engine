@@ -15,6 +15,11 @@ PUT budgets/<id>/mobilization   grava a rota, as velocidades e os
     "default": true volta o equipamento aos padrões (quantidade 1, modo
     pela descrição, transportador do orçamento).
 
+Gravar também cria ou atualiza a composição própria da mobilização
+(veículos autopropelidos e transportadores, mobilization/compositions.py)
+e, na primeira vez, a põe num serviço novo com quantidade 1 e fator 1 e no
+primeiro plano de trabalho. A resposta traz o bloco "composition".
+
 O cálculo está em mobilization/domain/calculation.py. Orçamento
 finalizado não muda (409).
 """
@@ -33,9 +38,11 @@ from rest_framework.response import Response
 from app.api.abc_views import _decimals_as_strings, get_composition_inputs, get_composition_inputs_cache
 from app.api.budget_permissions import _MethodScope
 from app.models import Budget, BudgetComposition, BudgetService
+from mobilization import compositions as mobilization_compositions
 from mobilization.application import MobilizationReport, build_report, settings_for
 from mobilization.domain import calculation
-from mobilization.models import MobilizationEquipment
+from mobilization.models import MobilizationComposition, MobilizationEquipment
+from security.access import principal
 from occurrences.models import SupplierLocation
 from security.authentication import ManifoldJWTAuthentication
 
@@ -192,15 +199,44 @@ def _data(budget: Budget, report: MobilizationReport) -> dict:
     }
 
 
-def _report_response(budget: Budget, *, refresh: bool = False) -> Response:
-    report = build_report(
+def _composition(budget: Budget, synced=None) -> dict | None:
+    """A composição da mobilização no orçamento (criada ao gravar)."""
+    if synced is not None:
+        record, messages, created = synced.record, synced.messages, synced.created
+    else:
+        record = MobilizationComposition.objects.filter(budget=budget).select_related("main", "service").first()
+        messages, created = [], False
+    if record is None:
+        return {"main_code": None, "service_id": None, "service_code": None, "created": False, "messages": messages}
+    main = record.main
+    service = record.service
+    in_budget = service is not None and service.compositions.filter(composition_id=main.code).exists()
+    return {
+        "main_id": main.pk,
+        "main_code": main.code,
+        "description": main.description,
+        "service_id": service.pk if service else None,
+        "service_code": service.code if service else None,
+        "in_budget": in_budget,
+        "created": created,
+        "updated_at": record.updated_at.isoformat(),
+        "messages": messages,
+    }
+
+
+def _report(budget: Budget, *, refresh: bool = False) -> MobilizationReport:
+    return build_report(
         budget,
         get_composition_inputs(),
         get_composition_inputs_cache(),
         get_equipment_prices(),
         refresh=refresh,
     )
-    return Response(_decimals_as_strings(_data(budget, report)))
+
+
+def _report_response(budget: Budget, *, refresh: bool = False) -> Response:
+    report = _report(budget, refresh=refresh)
+    return Response(_decimals_as_strings({**_data(budget, report), "composition": _composition(budget)}))
 
 
 @api_view(["GET", "PUT"])
@@ -256,4 +292,8 @@ def budget_mobilization(request, budget_id):
                 },
             )
 
-    return _report_response(budget)
+    # A composição da mobilização (veículos autopropelidos e
+    # transportadores) entra ou é atualizada no orçamento a cada gravação.
+    report = _report(budget)
+    synced = mobilization_compositions.sync(budget, report, user_id=principal(request).user_id)
+    return Response(_decimals_as_strings({**_data(budget, report), "composition": _composition(budget, synced)}))

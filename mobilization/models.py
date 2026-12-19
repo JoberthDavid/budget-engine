@@ -70,3 +70,25 @@ class MobilizationEquipment(models.Model):
 
     def __str__(self):
         return f"{self.budget_id}: {self.equipment_code} × {self.quantity}"
+
+
+class MobilizationComposition(models.Model):
+    """Composição própria da mobilização, criada ao gravar a tela.
+
+    Uma por orçamento: os veículos autopropelidos e os transportadores,
+    com as horas de ida e volta (mobilização + desmobilização) ao custo
+    horário produtivo. Entra num serviço do orçamento com quantidade 1 e
+    fator 1 e, havendo planos de trabalho, com 1 no primeiro plano."""
+
+    budget = models.OneToOneField(Budget, on_delete=models.CASCADE, related_name="mobilization_composition")
+    main = models.ForeignKey("own_items.OwnItem", on_delete=models.CASCADE, related_name="+")
+    service = models.ForeignKey(
+        "app.BudgetService", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "budget_mobilization_compositions"
+
+    def __str__(self):
+        return f"{self.budget_id}: {self.main_id}"

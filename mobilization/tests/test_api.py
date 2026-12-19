@@ -8,7 +8,10 @@ from rest_framework.test import APIClient
 from app.models import Budget, BudgetComposition, BudgetService, Project
 from app.ports.composition_calculator import ValuedComposition, ValuedInput
 from mobilization.adapters.pricebook_equipment import EquipmentPrice
-from mobilization.models import BudgetMobilization, MobilizationEquipment
+from bdi.models import BDI, BDIMethod, BudgetBDI
+from mobilization.models import BudgetMobilization, MobilizationComposition, MobilizationEquipment
+from own_items.models import OwnItem
+from work_plans.models import WorkPlan, WorkPlanService
 from occurrences.models import Supplier, SupplierLocation
 from quotations.domain.sicro import PricebookError
 
@@ -42,9 +45,18 @@ VALUED = {
 }
 
 
+# A composição própria da mobilização, quando já está no orçamento: os
+# veículos dela não podem voltar à lista de equipamentos da tela.
+OWN = ValuedComposition(
+    composition_id="PC-0001", reference_base_date="2023-07-01",
+    unit_cost=Decimal("1"), inputs_cost=Decimal("1"), fic_cost=Decimal("0"), unallocated_cost=Decimal("0"),
+    inputs=(equipment("E9666", "Cavalo mecânico com semi-reboque e capacidade de 45 t - 295 kW", "404", "100"),),
+)
+
+
 class FakeInputs:
     def value_inputs(self, *, composition_id, reference_base_date, **context):
-        return VALUED[composition_id]
+        return VALUED.get(composition_id, OWN)
 
 
 class FakePrices:
@@ -67,7 +79,7 @@ class FakePrices:
         }
 
 
-class MobilizationAPITests(TestCase):
+class MobilizationBase(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.authenticate("budgets:budgets:read", "budgets:budgets:update")
@@ -102,6 +114,8 @@ class MobilizationAPITests(TestCase):
     def url(self):
         return URL.format(self.budget.pk)
 
+
+class MobilizationAPITests(MobilizationBase):
     def test_lista_equipamentos_das_composicoes_com_padroes(self):
         response = self.client.get(self.url())
         self.assertEqual(response.status_code, 200, response.data)
@@ -202,3 +216,117 @@ class MobilizationAPITests(TestCase):
         self.budget.status = Budget.Status.FINALIZED
         self.budget.save()
         self.assertEqual(self.client.put(self.url(), {"km_pv": "1"}, format="json").status_code, 409)
+
+
+class MobilizationCompositionTests(MobilizationBase):
+    """Gravar a mobilização cria a composição dos veículos no orçamento."""
+
+    BODY = {
+        "km_pv": "80",
+        "loading_hours": "1",
+        "equipments": [
+            {"code": "E9524", "quantity": 2, "mode": "TRANSPORTED", "transporter_code": "E9666"},
+            {"code": "E9571", "quantity": 3, "mode": "SELF_PROPELLED"},
+        ],
+    }
+
+    def put(self, body=None):
+        response = self.client.put(self.url(), body or self.BODY, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def rows(self, record):
+        return {
+            item.code: (item.input_group, item.unit, item.quantity, item.input_use)
+            for item in record.main.composition_items.all()
+        }
+
+    def test_cria_composicao_servico_e_fator_ao_gravar(self):
+        self.assertIsNone(self.client.get(self.url()).data["composition"]["main_code"])
+        data = self.put()
+        block = data["composition"]
+        self.assertTrue(block["created"])
+        self.assertTrue(block["in_budget"])
+        self.assertEqual(block["service_code"], "MOB")
+        record = MobilizationComposition.objects.get(budget=self.budget)
+        main = record.main
+        self.assertEqual(block["main_code"], main.code)
+        self.assertEqual((main.kind, main.unit, main.production), (OwnItem.Kind.COMPOSITION, "un", Decimal("1")))
+        # Transportador: (2×2+1) h × 2 equipamentos × 2 (ida e volta) = 20 h.
+        # Autopropelido: 2 h × 3 × 2 = 12 h. Utilização 1 (custo produtivo).
+        self.assertEqual(self.rows(record), {
+            "E9571": ("EQ", "h", Decimal("12.0000000"), Decimal("1.000000")),
+            "E9666": ("EQ", "h", Decimal("20.0000000"), Decimal("1.000000")),
+        })
+        service = BudgetService.objects.get(pk=block["service_id"])
+        self.assertEqual((service.quantity, service.unit), (Decimal("1"), "un"))
+        link = service.compositions.get()
+        self.assertEqual((link.composition_id, link.factor), (main.code, Decimal("1")))
+        self.assertIsNone(link.budget_bdi_id)
+        # Os veículos da própria composição não entram na lista da tela.
+        self.assertEqual([item["code"] for item in data["equipments"]], ["E9571", "E9524"])
+
+    def test_gravar_de_novo_atualiza_as_linhas_e_mantem_o_servico(self):
+        first = self.put()["composition"]
+        service = BudgetService.objects.get(pk=first["service_id"])
+        link = service.compositions.get()
+        link.factor = Decimal("0.5")
+        link.save()
+
+        second = self.put({"equipments": [{"code": "E9524", "quantity": 0, "mode": "TRANSPORTED"}]})
+        block = second["composition"]
+        self.assertFalse(block["created"])
+        self.assertEqual((block["main_code"], block["service_id"]), (first["main_code"], first["service_id"]))
+        record = MobilizationComposition.objects.get(budget=self.budget)
+        self.assertEqual(set(self.rows(record)), {"E9571"})
+        self.assertEqual(BudgetService.objects.filter(budget=self.budget, code="MOB").count(), 1)
+        # O fator ajustado pelo usuário fica.
+        link.refresh_from_db()
+        self.assertEqual(link.factor, Decimal("0.5"))
+
+    def test_sem_rota_nao_cria(self):
+        data = self.put({"origin": "Base"})
+        self.assertIsNone(data["composition"]["main_code"])
+        self.assertIn("nenhum veículo", data["composition"]["messages"][0])
+        self.assertFalse(MobilizationComposition.objects.exists())
+
+    def test_calculo_incompleto_nao_cria(self):
+        self.prices.error = PricebookError("pricebook fora do ar")
+        data = self.put()
+        self.assertIn("incompleto", data["composition"]["messages"][0])
+        self.assertFalse(MobilizationComposition.objects.exists())
+
+    def test_bdi_unico_do_orcamento(self):
+        link = BudgetBDI.objects.create(budget=self.budget, bdi=BDI.objects.create(
+            name="BDI", slug="bdi-mob", method=BDIMethod.objects.create(method="SICRO")
+        ))
+        block = self.put()["composition"]
+        composition = BudgetService.objects.get(pk=block["service_id"]).compositions.get()
+        self.assertEqual(composition.budget_bdi_id, link.pk)
+
+    def test_entra_no_primeiro_plano_de_trabalho(self):
+        self.budget.quantity_source = Budget.QuantitySource.WORK_PLANS
+        self.budget.save()
+        first = WorkPlan.objects.create(
+            budget=self.budget, name="Ano 1", start_date="2024-01-01", end_date="2024-12-31"
+        )
+        WorkPlan.objects.create(
+            budget=self.budget, name="Ano 2", start_date="2025-01-01", end_date="2025-12-31"
+        )
+        block = self.put()["composition"]
+        item = WorkPlanService.objects.get(service_id=block["service_id"])
+        self.assertEqual(item.plan, first)
+        self.assertEqual(item.quantity_mode, WorkPlanService.QuantityMode.DIRECT)
+        self.assertEqual((item.direct_quantity, item.quantity), (Decimal("1"), Decimal("1")))
+        self.assertIn("Ano 1", " ".join(block["messages"]))
+        self.assertEqual(BudgetService.objects.get(pk=block["service_id"]).quantity, Decimal("1"))
+
+        # Gravar de novo não mede outra vez.
+        self.put()
+        self.assertEqual(WorkPlanService.objects.filter(service_id=block["service_id"]).count(), 1)
+
+    def test_soma_dos_planos_sem_plano_avisa(self):
+        self.budget.quantity_source = Budget.QuantitySource.WORK_PLANS
+        self.budget.save()
+        block = self.put()["composition"]
+        self.assertIn("não há plano", " ".join(block["messages"]))

@@ -17,7 +17,7 @@ from app.domain.models import ValidationIssue
 from app.models import Budget
 from mobilization.domain import calculation
 from mobilization.domain.calculation import EquipmentCost, EquipmentInput, Route
-from mobilization.models import BudgetMobilization, MobilizationEquipment
+from mobilization.models import BudgetMobilization, MobilizationComposition, MobilizationEquipment
 from quotations.domain.sicro import PricebookError
 
 ZERO = Decimal("0")
@@ -71,10 +71,13 @@ def route_for(settings: BudgetMobilization) -> Route:
     )
 
 
-def budget_equipments(valued) -> dict[str, dict]:
-    """Equipamentos das composições valorizadas, por código."""
+def budget_equipments(valued, exclude=frozenset()) -> dict[str, dict]:
+    """Equipamentos das composições valorizadas, por código (sem as de
+    ``exclude``: a composição da própria mobilização)."""
     equipments: dict[str, dict] = {}
     for (composition_id, _), composition in sorted(valued.items()):
+        if composition_id in exclude:
+            continue
         for item in composition.inputs:
             if item.group != "EQ":
                 continue
@@ -98,7 +101,8 @@ def build_report(budget: Budget, inputs_port, inputs_cache, price_port, *, refre
     request = budget_calculation_request(budget)
     valued, issues, cache_stats = value_compositions(request, inputs_port, inputs_cache, refresh=refresh)
     issues = list(issues)
-    equipments = budget_equipments(valued)
+    own = MobilizationComposition.objects.filter(budget=budget).values_list("main__code", flat=True).first()
+    equipments = budget_equipments(valued, exclude={own} if own else frozenset())
 
     saved = {row.equipment_code: row for row in MobilizationEquipment.objects.filter(budget=budget)}
 
