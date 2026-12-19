@@ -64,6 +64,7 @@ INSTALLED_APPS = [
     "work_plans.apps.WorkPlansConfig",
     "input_values.apps.InputValuesConfig",
     "own_items.apps.OwnItemsConfig",
+    "reports.apps.ReportsConfig",
 ]
 
 MIDDLEWARE = [

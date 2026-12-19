@@ -1,0 +1,254 @@
+import base64
+from datetime import timedelta
+from decimal import Decimal
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from openpyxl import load_workbook
+from rest_framework.test import APIClient
+
+from app.application.calculate_budget import CalculateBudget
+from app.models import Budget, BudgetComposition, BudgetService, Project
+from app.ports.composition_calculator import CalculatedComposition
+from bdi.models import BDI, BDIMethod, BudgetBDI
+from reports import collect
+from reports.models import BudgetReport
+
+DATE = "2023-07-01"
+
+# Árvore: P1 usa A1 e T1; P2 usa A1; A1 usa A2. Cada auxiliar sai uma vez.
+TREE = {
+    "P1": [("AX", "A1"), ("TF", "T1")],
+    "P2": [("AX", "A1")],
+    "A1": [("AX", "A2")],
+    "A2": [],
+    "T1": [],
+}
+UNIT_COSTS = {"P1": Decimal("100.00"), "P2": Decimal("50.00")}
+
+
+def detail(code, fit=Decimal("0")):
+    return {
+        "composition_id": code,
+        "reference_base_date": DATE,
+        "unit_cost": "10.00",
+        "costs": {
+            "production": "1", "equipment_hourly_cost": "5", "labor_hourly_cost": "3",
+            "execution_hourly_cost": "8", "execution_unit_cost": "8", "fic_percentage": "0.01",
+            "fic_cost": "0.08", "fit_percentage": str(fit), "fit_cost": "0", "operational_unit_cost": "8.08",
+            "operational_total": "8.08", "materials_cost": "1", "auxiliary_cost": "0.92", "fixed_time_cost": "0",
+        },
+        "detail": {
+            "equipment": [{"code": "E9001", "description": "Escavadeira", "unit": "h", "quantity": "1",
+                           "input_use": "0.8", "productive_value": "6", "unproductive_value": "1", "line_cost": "5"}],
+            "labor": [{"code": "P9001", "description": "Servente", "unit": "h", "quantity": "1",
+                       "monetary_value": "3", "line_cost": "3"}],
+            "materials": [{"code": "M0001", "description": "Areia", "unit": "m3", "quantity": "0.5",
+                           "monetary_value": "2", "line_cost": "1"}],
+            "composition_references": [
+                {"group": group, "code": child, "description": f"Auxiliar {child}", "unit": "m3",
+                 "quantity": "1", "child_unit_cost": "0.46", "line_cost": "0.46"}
+                for group, child in TREE[code]
+            ],
+        },
+    }
+
+
+class FakeDetail:
+    def __init__(self, fail=()):
+        self.calls = []
+        self.fail = set(fail)
+
+    def calculate_detail(self, *, composition_id, reference_base_date, fit_percentage=Decimal("0"), **_):
+        self.calls.append((composition_id, reference_base_date, fit_percentage))
+        if composition_id in self.fail:
+            raise RuntimeError(f"Composição não encontrada: {composition_id}")
+        return detail(composition_id, fit_percentage)
+
+
+class FakeCalculator:
+    def calculate(self, *, composition_id, reference_base_date, **_):
+        return CalculatedComposition(composition_id, reference_base_date, UNIT_COSTS[composition_id])
+
+
+class FakeDescriptions:
+    def structures(self, codes, data_base):
+        return {code: {"generic_description": f"SICRO {code}", "unit": "m2"} for code in codes}
+
+
+class ReportBase(TestCase):
+    def setUp(self):
+        self.project = Project.objects.create(code="PRJ-1", name="Projeto", owner_user_id=7)
+        self.budget = Budget.objects.create(
+            project=self.project, description="Orçamento teste", source_file_uf="df", methodology="SC",
+            type_system="ON", monetary_base_date=DATE,
+        )
+        self.budget.refresh_from_db()
+        bdi = BDI.objects.create(name="BDI obra", slug="bdi-obra", method=BDIMethod.objects.create(method="SICRO"))
+        BudgetBDI.objects.create(budget=self.budget, bdi=bdi)
+        s1 = BudgetService.objects.create(budget=self.budget, code="S1", description="Serviço 1", unit="m2",
+                                          quantity=Decimal("10"))
+        s2 = BudgetService.objects.create(budget=self.budget, code="S2", description="Serviço 2", unit="m2",
+                                          quantity=Decimal("2"))
+        for service, code in ((s1, "P1"), (s1, "P2"), (s2, "P1")):
+            BudgetComposition.objects.create(budget=self.budget, service=service, composition_id=code,
+                                             reference_base_date=DATE, factor=Decimal("1"))
+        self.details = FakeDetail()
+        for target, value in (
+            ("app.api.views.get_calculate_budget", lambda: CalculateBudget(FakeCalculator())),
+            ("reports.collect.get_detail_calculator", lambda: self.details),
+            ("reports.collect.get_description_source", lambda: FakeDescriptions()),
+        ):
+            patcher = patch(target, side_effect=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+class CollectCompositionsTests(ReportBase):
+    def collected(self, **kwargs):
+        request = collect.calculation_request(self.budget)
+        calculation = collect.calculate(self.budget, request)
+        return collect.collect_compositions(self.budget, request, calculation, **kwargs)
+
+    def test_principais_e_auxiliares_sem_repetir(self):
+        sheets, truncated = self.collected()
+        self.assertFalse(truncated)
+        self.assertEqual([sheet.code for sheet in sheets], ["P1", "P2", "A1", "T1", "A2"])
+        self.assertEqual(len(self.details.calls), 5)
+        by_code = {sheet.code: sheet for sheet in sheets}
+        self.assertTrue(by_code["P1"].principal)
+        self.assertEqual(by_code["P1"].services, ["S1 Serviço 1", "S2 Serviço 2"])
+        self.assertFalse(by_code["A1"].principal)
+        self.assertEqual(by_code["A1"].parents, [f"P1 ({DATE})", f"P2 ({DATE})"])
+        self.assertEqual(by_code["A2"].parents, [f"A1 ({DATE})"])
+        # Descrição: a linha da composição que usa; sem ela, o SICRO.
+        self.assertEqual(by_code["A1"].description, "Auxiliar A1")
+        self.assertEqual(by_code["P1"].description, "SICRO P1")
+
+    def test_limite_de_composicoes(self):
+        sheets, truncated = self.collected(limit=3)
+        self.assertTrue(truncated)
+        self.assertEqual(len(sheets), 3)
+
+    def test_composicao_que_falha_sai_com_o_erro(self):
+        self.details.fail = {"A1"}
+        sheets, _ = self.collected()
+        by_code = {sheet.code: sheet for sheet in sheets}
+        self.assertIn("A1", by_code["A1"].error)
+        self.assertNotIn("A2", by_code)  # A1 não abriu, então A2 não aparece
+
+
+@override_settings(REPORTS_RUN_INLINE=True)
+class ReportAPITests(ReportBase):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(
+            user=SimpleNamespace(is_authenticated=True, is_anonymous=False, username="user:7"),
+            token={"sub": "user:7", "scope": ["budgets:budgets:read"], "teams": [], "superuser": False},
+        )
+
+    def url(self):
+        return f"/budgets/{self.budget.pk}/reports"
+
+    def generate(self, sections):
+        response = self.client.post(self.url(), {"sections": sections}, format="json")
+        self.assertEqual(response.status_code, 202, response.data)
+        return response.data
+
+    def workbook(self, report_id):
+        response = self.client.get(f"/reports/{report_id}/file")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["filename"].startswith("relatorio-PRJ-1-orcamento-"))
+        return load_workbook(BytesIO(base64.b64decode(response.data["content_base64"])))
+
+    def test_gera_planilha_com_composicoes_e_bdi(self):
+        report = self.generate(["compositions", "bdi"])
+        self.assertEqual(report["status"], "DONE")
+        self.assertEqual(report["sections"], ["summary", "spreadsheet", "compositions", "bdi"])
+        self.assertEqual(report["composition_count"], 5)
+
+        book = self.workbook(report["id"])
+        self.assertEqual(book.sheetnames, ["Resumo", "Orçamento", "Composições", "Analíticas", "BDI"])
+        summary = [row for row in book["Resumo"].iter_rows(values_only=True)]
+        self.assertIn(("Projeto", "PRJ-1 — Projeto"), summary)
+
+        budget_rows = list(book["Orçamento"].iter_rows(values_only=True))
+        totals = [row for row in budget_rows if row[2] == "Total"]
+        # S1: 10 × (100 + 50) + S2: 2 × 100
+        self.assertEqual(Decimal(str(totals[0][9])), Decimal("1700"))
+
+        listing = book["Composições"]
+        codes = [listing.cell(row, 1).value for row in range(1, listing.max_row + 1)]
+        self.assertEqual(codes[codes.index("Código") + 1:codes.index("Código") + 6], ["P1", "P2", "A1", "T1", "A2"])
+        first = listing.cell(codes.index("P1") + 1, 1)
+        self.assertTrue(first.hyperlink.location.startswith("'Analíticas'!A"))
+        anchor = int(first.hyperlink.location.rsplit("A", 1)[1])
+        self.assertEqual(book["Analíticas"].cell(anchor, 1).value, "P1 — SICRO P1")
+        # Na marcha da P1, a linha da auxiliar A1 leva à A1.
+        links = [cell.hyperlink.location for row in book["Analíticas"].iter_rows() for cell in row if cell.hyperlink]
+        targets = {book["Analíticas"].cell(int(link.rsplit("A", 1)[1]), 1).value for link in links}
+        self.assertEqual(targets, {"A1 — Auxiliar A1", "T1 — Auxiliar T1", "A2 — Auxiliar A2"})
+
+        analytic = [row[0] for row in book["Analíticas"].iter_rows(values_only=True)]
+        self.assertIn("P1 — SICRO P1", analytic)
+        self.assertIn("A2 — Auxiliar A2", analytic)
+        self.assertIn("D — Atividades auxiliares", analytic)
+        self.assertIn("E — Tempo fixo", analytic)
+
+    def test_secao_que_falha_nao_derruba_o_relatorio(self):
+        with patch("reports.collect._mobilization", side_effect=RuntimeError("pricebook fora do ar")):
+            report = self.generate(["mobilization"])
+        self.assertEqual(report["status"], "DONE")
+        self.assertIn("Mobilização e desmobilização: pricebook fora do ar", report["messages"])
+        book = self.workbook(report["id"])
+        notes = [row[0] for row in book["Mobilização"].iter_rows(values_only=True)]
+        self.assertIn("Esta seção não pôde ser gerada: pricebook fora do ar", notes)
+
+    def test_lista_e_secoes(self):
+        self.generate([])
+        response = self.client.get(self.url())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["reports"]), 1)
+        self.assertNotIn("content", response.data["reports"][0])
+        self.assertEqual(response.data["sections"][0], {"code": "summary", "label": "Resumo"})
+
+    def test_secao_desconhecida(self):
+        response = self.client.post(self.url(), {"sections": ["xyz"]}, format="json")
+        self.assertEqual(response.status_code, 400)
+
+    def test_um_por_vez(self):
+        BudgetReport.objects.create(budget=self.budget, status=BudgetReport.Status.RUNNING)
+        response = self.client.post(self.url(), {"sections": []}, format="json")
+        self.assertEqual(response.status_code, 409)
+
+    def test_parado_ha_muito_tempo_vira_falha(self):
+        stale = BudgetReport.objects.create(budget=self.budget, status=BudgetReport.Status.RUNNING)
+        BudgetReport.objects.filter(pk=stale.pk).update(created_at=timezone.now() - timedelta(hours=1))
+        response = self.client.post(self.url(), {"sections": []}, format="json")
+        self.assertEqual(response.status_code, 202)
+        stale.refresh_from_db()
+        self.assertEqual(stale.status, BudgetReport.Status.FAILED)
+
+    def test_arquivo_antes_de_pronto(self):
+        report = BudgetReport.objects.create(budget=self.budget)
+        self.assertEqual(self.client.get(f"/reports/{report.pk}/file").status_code, 409)
+
+    def test_excluir(self):
+        report = self.generate([])
+        self.assertEqual(self.client.delete(f"/reports/{report['id']}").status_code, 204)
+        self.assertFalse(BudgetReport.objects.filter(pk=report["id"]).exists())
+
+    def test_guarda_os_ultimos(self):
+        for _ in range(12):
+            self.generate([])
+        self.assertEqual(BudgetReport.objects.filter(budget=self.budget).count(), 10)
+
+    def test_falha_geral(self):
+        with patch("reports.xlsx.build", side_effect=RuntimeError("disco cheio")):
+            report = self.generate([])
+        self.assertEqual(report["status"], "FAILED")
+        self.assertEqual(report["progress"], "disco cheio")

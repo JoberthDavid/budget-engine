@@ -18,6 +18,7 @@ from rest_framework.test import APIClient
 from app.models import Budget, BudgetComment, BudgetComposition, BudgetService, BudgetServiceGroup, Project
 from input_values.models import BudgetCompositionStructure, BudgetInputSubstitution, BudgetInputValue
 from own_items.models import OwnItem
+from reports.models import BudgetReport
 from work_plans.models import WorkPlan
 from bdi.models import BDI, BDIMethod, BudgetBDI
 from security.permissions import HasScope
@@ -89,6 +90,8 @@ class AllRoutesAccessTests(TestCase):
             budget=budget, group="MO", sicro_code="P0001", code="CT-MO-001", description="x", value=1
         )
 
+        report = BudgetReport.objects.create(budget=budget, status=BudgetReport.Status.DONE, content=b"x")
+
         # Valor de cada id da URL: o objeto do projeto alheio.
         self.ids = {
             "project_id": project.pk,
@@ -104,6 +107,7 @@ class AllRoutesAccessTests(TestCase):
             "structure_id": structure.pk,
             "substitution_id": substitution.pk,
             "own_item_id": own_item.pk,
+            "report_id": report.pk,
         }
         self.budget = budget
         self.outsider = client_for(1)
