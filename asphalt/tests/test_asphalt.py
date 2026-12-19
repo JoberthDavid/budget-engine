@@ -505,8 +505,8 @@ class AsphaltSubstitutionTests(AsphaltBase):
         self.assertEqual(self.substitute().status_code, 400)
 
 
-class AsphaltCompositionTests(AsphaltBase):
-    """"Aquisição de" e "Transporte de" o material escolhido, cada uma no seu serviço."""
+class AsphaltCompositionBase(AsphaltBase):
+    """Serviço S1 e criação das composições pela API."""
 
     def setUp(self):
         super().setUp()
@@ -527,6 +527,11 @@ class AsphaltCompositionTests(AsphaltBase):
 
         item = OwnItem.objects.get(code=code)
         return item, [(row.input_group, row.code, row.unit, row.quantity) for row in item.composition_items.all()]
+
+
+
+class AsphaltCompositionTests(AsphaltCompositionBase):
+    """"Aquisição de" e "Transporte de" o material escolhido, cada uma no seu serviço."""
 
     def test_cria_transporte_no_servico(self):
         from own_items.compositions import budget_compositions
@@ -635,3 +640,72 @@ class AsphaltCompositionTests(AsphaltBase):
         self.assertEqual(self.create(kind=None).status_code, 400)
         Budget.objects.filter(pk=self.budget.pk).update(status=Budget.Status.FINALIZED)
         self.assertEqual(self.create().status_code, 409)
+
+
+class RemoveCombinedMigrationTests(AsphaltCompositionBase):
+    """Migração 0007: tira a antiga "Fornecimento e transporte" dos orçamentos."""
+
+    def combined(self, budget, service):
+        from app.models import BudgetComposition
+        from asphalt.models import AsphaltComposition
+        from own_items.models import OwnCompositionItem, OwnItem
+
+        project = budget.project
+        item = OwnItem.objects.create(
+            kind=OwnItem.Kind.COMPOSITION, code=f"PC-09{budget.pk:02d}", description="Fornecimento e transporte de CAP",
+            unit="t", team_id=project.team_id, owner_user_id=project.owner_user_id, production=D("1"),
+        )
+        OwnCompositionItem.objects.create(composition=item, input_group="MA", code="M0104", quantity=D("1"))
+        BudgetComposition.objects.create(
+            budget=budget, service=service, composition_id=item.code, reference_base_date="2023-07-01", factor=D("1"),
+        )
+        AsphaltComposition.objects.update_or_create(
+            budget=budget, material_code="M0104", defaults={"combined": item}
+        )
+        return item
+
+    def run_migration(self):
+        import importlib
+
+        from django.apps import apps
+
+        module = importlib.import_module("asphalt.migrations.0007_remover_fornecimento_e_transporte")
+        module.remove_combined(apps, None)
+
+    def test_remove_do_orcamento_e_apaga_o_item_sem_uso(self):
+        from asphalt.models import AsphaltComposition
+        from own_items.models import OwnItem
+
+        self.configure()
+        self.assertEqual(self.create().status_code, 201)
+        item = self.combined(self.budget, self.service)
+        self.run_migration()
+
+        self.assertEqual([c.composition_id for c in self.service.compositions.all()], ["PC-0001"])
+        record = AsphaltComposition.objects.get(budget=self.budget)
+        self.assertIsNone(record.combined)
+        self.assertEqual(record.transport.code, "PC-0001")
+        self.assertFalse(OwnItem.objects.filter(pk=item.pk).exists())
+        # O serviço fica, com a quantidade.
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.quantity, D("100"))
+
+    def test_orcamento_finalizado_nao_muda_e_o_item_fica(self):
+        from app.models import Budget, BudgetService
+        from asphalt.models import AsphaltComposition
+        from own_items.models import OwnItem
+
+        finalized = Budget.objects.create(
+            project=self.budget.project, source_file_uf="DF", methodology="SC", type_system="ON",
+            monetary_base_date="2023-07-01", status=Budget.Status.FINALIZED,
+        )
+        service = BudgetService.objects.create(budget=finalized, code="S1", description="S", unit="t", quantity=D("1"))
+        item = self.combined(finalized, service)
+        draft_item = self.combined(self.budget, self.service)
+        self.run_migration()
+
+        self.assertEqual(service.compositions.get().composition_id, item.code)
+        self.assertEqual(AsphaltComposition.objects.get(budget=finalized).combined, item)
+        self.assertTrue(OwnItem.objects.filter(pk=item.pk).exists())
+        self.assertFalse(self.service.compositions.exists())
+        self.assertFalse(OwnItem.objects.filter(pk=draft_item.pk).exists())
