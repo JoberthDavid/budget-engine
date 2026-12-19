@@ -55,6 +55,7 @@ class _CompositionInputsResponse(BaseModel):
 
 GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicao/"
 INPUTS_GATEWAY_PATH = "/api/integrations/composition-engine/valorizar-insumos-composicao/"
+DETAIL_GATEWAY_PATH = "/api/integrations/composition-engine/calcular-detalhe-composicao/"
 
 # O gateway devolve 502 quando o composition-engine responde com erro, e
 # põe o status de origem no detalhe: "A integração retornou HTTP 404: ...".
@@ -202,6 +203,45 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
                 ValuedInput(**item.model_dump()) for item in result.inputs
             ),
         )
+
+    def calculate_detail(
+        self,
+        *,
+        source_file_uf: str,
+        methodology: str,
+        type_system: str,
+        monetary_base_date: str,
+        composition_id: str,
+        reference_base_date: str,
+        fit_percentage: Decimal = Decimal("0"),
+        input_values: tuple = (),
+        compositions: tuple = (),
+    ) -> dict:
+        """Marcha de cálculo da composição com as linhas (equipamentos, mão
+        de obra, materiais e composições referenciadas), como a tela da
+        composição. Devolve o JSON do composition-engine (relatórios)."""
+        self._validate_configuration()
+
+        body = self._post(
+            DETAIL_GATEWAY_PATH,
+            composition_id=composition_id,
+            payload={
+                "composition_code": composition_id,
+                "source_file_uf": source_file_uf,
+                "methodology": methodology,
+                "type_system": type_system,
+                "monetary_base_date": monetary_base_date,
+                "reference_base_date": reference_base_date,
+                **({"fit_percentage": str(fit_percentage)} if fit_percentage else {}),
+                **_input_values_payload(input_values),
+                **({"compositions": list(compositions)} if compositions else {}),
+            },
+        )
+        if not isinstance(body, dict) or "detail" not in body or "costs" not in body:
+            raise CompositionEngineContractError(
+                "Resposta incompatível com o contrato do composition-engine."
+            )
+        return body
 
     def _post(self, path: str, *, composition_id: str, payload: dict):
         """POST pelo gateway; traduz os erros e devolve o JSON."""
