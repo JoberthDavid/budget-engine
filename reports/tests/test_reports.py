@@ -199,6 +199,23 @@ class ReportAPITests(ReportBase):
         self.assertIn("D — Atividades auxiliares", analytic)
         self.assertIn("E — Tempo fixo", analytic)
 
+    def test_configuracao_de_impressao(self):
+        report = self.generate(["compositions", "bdi"])
+        book = self.workbook(report["id"])
+        for ws in book.worksheets:
+            self.assertEqual(str(ws.page_setup.paperSize), str(ws.PAPERSIZE_A4))
+            self.assertTrue(ws.sheet_properties.pageSetUpPr.fitToPage)
+            self.assertEqual(ws.oddFooter.right.text, "Página &P de &N")
+            self.assertIn("PRJ-1 · Orçamento teste", ws.oddFooter.left.text)
+        self.assertEqual(book["Resumo"].page_setup.orientation, "portrait")
+        self.assertEqual(book["BDI"].page_setup.orientation, "portrait")
+        self.assertEqual(book["Orçamento"].page_setup.orientation, "landscape")
+        # Cabeçalho da tabela repetido em cada página.
+        header = [row[0].row for row in book["Orçamento"].iter_rows() if row[0].value == "Item"][0]
+        self.assertEqual(book["Orçamento"].print_title_rows, f"${header}:${header}")
+        # Uma composição por página nas Analíticas.
+        self.assertEqual(len(book["Analíticas"].row_breaks.brk), 5)
+
     def test_secao_que_falha_nao_derruba_o_relatorio(self):
         with patch("reports.collect._mobilization", side_effect=RuntimeError("pricebook fora do ar")):
             report = self.generate(["mobilization"])

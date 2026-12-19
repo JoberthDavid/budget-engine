@@ -17,6 +17,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.hyperlink import Hyperlink
+from openpyxl.worksheet.pagebreak import Break
 
 from app.models import Budget
 from reports.collect import REFERENCE_GROUPS, SECTION_LABELS, CompositionSheet, ReportData, number
@@ -69,6 +70,12 @@ class Sheet:
         self.row = 1
         self.ws.sheet_view.showGridLines = False
 
+    def repeat_header(self, header: int, columns: int = 1) -> None:
+        """Cabeçalho da tabela principal fixo na tela e repetido em cada
+        página impressa; `columns` colunas à esquerda também ficam fixas."""
+        self.ws.freeze_panes = self.ws.cell(header + 1, columns + 1)
+        self.ws.print_title_rows = f"{header}:{header}"
+
     def title(self, text: str, subtitle: str = "") -> None:
         self.ws.cell(self.row, 1, text).font = TITLE_FONT
         self.row += 1
@@ -90,12 +97,13 @@ class Sheet:
     def blank(self, count: int = 1) -> None:
         self.row += count
 
-    def pairs(self, items) -> None:
-        """Rótulo na coluna A, valor na B."""
+    def pairs(self, items, *, label_column: int = 1, value_column: int = 2) -> None:
+        """Rótulo e valor; as colunas mudam onde a coluna A é estreita
+        (códigos), para o rótulo não sair cortado na tela nem no papel."""
         for label, value, *rest in items:
             fmt = rest[0] if rest else "text"
-            self.ws.cell(self.row, 1, label).font = BOLD
-            cell = self.ws.cell(self.row, 2, _value(value, fmt))
+            self.ws.cell(self.row, label_column, label).font = BOLD
+            cell = self.ws.cell(self.row, value_column, _value(value, fmt))
             if FORMATS.get(fmt):
                 cell.number_format = FORMATS[fmt]
             cell.alignment = Alignment(horizontal="left")
@@ -150,9 +158,11 @@ def _issues(sheet: Sheet, issues) -> None:
         return
     sheet.heading("Avisos do cálculo")
     sheet.table(
-        [Col("Severidade"), Col("Código"), Col("Item"), Col("Mensagem")],
+        # A mensagem na coluna B, a mais larga em quase todas as abas; o
+        # código e o item técnico ficam de fora (a mensagem já os nomeia).
+        [Col("Severidade"), Col("Mensagem")],
         [
-            [issue.get("severity"), issue.get("code"), f"{issue.get('entity')} {issue.get('entity_id')}", issue.get("message")]
+            [issue.get("severity"), issue.get("message")]
             for issue in issues
         ],
     )
@@ -255,7 +265,7 @@ def _spreadsheet(sheet: Sheet, data: ReportData) -> None:
         fills=fills,
         total=["", "", "Total", "", "", None, None, None, None, budget.get("total_cost"), budget.get("total_price")],
     )
-    sheet.ws.freeze_panes = sheet.ws.cell(header + 1, 4)
+    sheet.repeat_header(header, 3)
     sheet.note("Linhas sombreadas: serviços. Abaixo de cada serviço, as composições (quantidade = fator).")
     _issues(sheet, data.calculation.get("issues"))
     sheet.widths([8, 14, 60, 9, 13, 16, 16, 10, 16, 18, 18])
@@ -309,7 +319,7 @@ def _compositions(summary: Sheet, analytic: Sheet, data: ReportData) -> None:
         cell = summary.ws.cell(header + offset, 1)
         if item.key in anchors:
             _link(cell, analytic.ws.title, anchors[item.key])
-    summary.ws.freeze_panes = summary.ws.cell(header + 1, 3)
+    summary.repeat_header(header, 2)
     summary.note("Clique no código para ver a marcha de cálculo na aba Analíticas.")
     summary.note("Transporte: custo do transporte dos materiais somado no orçamento (UC-10), fora da composição.")
     if data.compositions_truncated:
@@ -338,7 +348,8 @@ def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list) -> int:
     result = item.result
     costs = result.get("costs") or {}
     detail = result.get("detail") or {}
-    sheet.pairs([("Produção da equipe", costs.get("production"), "qty")])
+    # Coluna A é a dos códigos (estreita): rótulo na B, valor na D.
+    sheet.pairs([("Produção da equipe", costs.get("production"), "qty")], label_column=2, value_column=4)
 
     equipment = detail.get("equipment") or []
     sheet.heading("A — Equipamentos")
@@ -367,7 +378,9 @@ def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list) -> int:
             ("FIT", costs.get("fit_percentage"), "fraction"),
             ("Custo do FIT (R$)", costs.get("fit_cost"), "money"),
             ("Custo unitário operacional (R$)", costs.get("operational_unit_cost"), "money"),
-        ]
+        ],
+        label_column=2,
+        value_column=4,
     )
     materials = detail.get("materials") or []
     sheet.heading("C — Materiais")
@@ -396,17 +409,18 @@ def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list) -> int:
         for offset, line in enumerate(lines):
             links.append((sheet.ws.cell(first + offset, 1), (str(line.get("code")), item.reference_base_date, Decimal("0"))))
 
-    total = sheet.ws.cell(sheet.row, 1, "Custo unitário total (R$)")
+    total = sheet.ws.cell(sheet.row, 2, "Custo unitário total (R$)")
     total.font = BOLD
-    value = sheet.ws.cell(sheet.row, 2, _value(result.get("unit_cost"), "money"))
+    value = sheet.ws.cell(sheet.row, 4, _value(result.get("unit_cost"), "money"))
     value.number_format = FORMATS["money"]
     value.font = BOLD
-    value.alignment = Alignment(horizontal="left")
     sheet.row += 1
     applied = [*(result.get("input_values_applied") or []), *(result.get("compositions_applied") or [])]
     if applied:
         sheet.note(f"Com valor ou estrutura do orçamento no lugar do SICRO: {', '.join(applied)}")
     sheet.blank(2)
+    # Impressão: uma composição por página.
+    sheet.ws.row_breaks.append(Break(id=sheet.row - 1))
     return anchor
 
 
@@ -456,7 +470,7 @@ def _abc_services(sheet: Sheet, data: ReportData) -> None:
           item.get("total_price"), item.get("participation"), item.get("accumulated_participation"),
           item.get("classification"), ", ".join(item.get("service_codes") or [])] for item in curve.get("items") or []],
     )
-    sheet.ws.freeze_panes = sheet.ws.cell(header + 1, 3)
+    sheet.repeat_header(header, 2)
     sheet.widths([8, 14, 50, 13, 14, 16, 18, 18, 14, 14, 8, 30])
 
 
@@ -471,7 +485,9 @@ def _abc_inputs(sheet: Sheet, data: ReportData) -> None:
             ("Custo dos insumos (R$)", curve.get("inputs_cost"), "money"),
             ("FIC e FIT (R$)", curve.get("fic_cost"), "money"),
             ("Arredondamentos (R$)", curve.get("rounding"), "money"),
-        ]
+        ],
+        label_column=3,
+        value_column=5,
     )
     names = {"MA": "Materiais", "MO": "Mão de obra", "EQ": "Equipamentos"}
     for group in curve.get("groups") or []:
@@ -533,7 +549,10 @@ def _schedule(sheet: Sheet, data: ReportData) -> None:
             fill=TOTAL_FILL, bold=True,
         )
         sheet.row += 1
-    sheet.ws.freeze_panes = sheet.ws.cell(header + 1, 3)
+    sheet.repeat_header(header, 2)
+    # Muitos meses: sem encolher para caber; código e descrição repetem
+    # em cada página.
+    sheet.ws.print_title_cols = "A:B"
     _issues(sheet, screen.get("issues"))
     sheet.widths([14, 50, 9, 14, 18] + [12, 16] * len(months))
 
@@ -589,7 +608,9 @@ def _asphalt(sheet: Sheet, data: ReportData) -> None:
             ("BDI do material", f"{bdi.get('name')} ({bdi.get('percent')} %)" if bdi else "—"),
             ("Índice de reajuste", (screen.get("adjustment_index") or {}).get("name")),
             ("Destino (obra)", (screen.get("config") or {}).get("destination")),
-        ]
+        ],
+        label_column=2,
+        value_column=3,
     )
     origins = {origin["id"]: origin for origin in screen.get("origins") or []}
     sheet.heading("Materiais")
@@ -661,7 +682,7 @@ def _transports(sheet: Sheet, data: ReportData) -> None:
          Col("DMT (km)", "km"), Col("Via"), Col("Transporte"), Col("Distância (km)", "km"), Col("Momento (t·km)", "qty")],
         rows,
     )
-    sheet.ws.freeze_panes = sheet.ws.cell(header + 1, 2)
+    sheet.repeat_header(header, 1)
     sheet.heading("Materiais")
     sheet.table(
         [Col("Material"), Col("Descrição"), Col("Unidade"), Col("Massa (t)", "qty"), Col("Momento (t·km)", "qty"),
@@ -735,6 +756,38 @@ SHEETS = {
 }
 
 
+# Abas que cabem em retrato; as demais saem em paisagem.
+PORTRAIT = {"Resumo", "BDI"}
+# Cronograma com mais meses que isso não encolhe para caber na largura.
+FIT_MONTHS = 6
+SCHEDULE_SCALE = 55
+
+
+def _print_setup(ws, footer: str) -> None:
+    """A4, largura numa página (altura livre), margens estreitas, nome da
+    aba no cabeçalho e "Página X de Y" no rodapé."""
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = "portrait" if ws.title in PORTRAIT else "landscape"
+    many_months = ws.title == "Cronograma" and ws.max_column > 5 + 2 * FIT_MONTHS
+    ws.sheet_properties.pageSetUpPr.fitToPage = not many_months
+    if many_months:
+        # Escala fixa: cerca de 6 meses por página, com código e descrição
+        # repetidos à esquerda.
+        ws.page_setup.scale = SCHEDULE_SCALE
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.page_margins.left = ws.page_margins.right = 0.4
+    ws.page_margins.top = ws.page_margins.bottom = 0.6
+    ws.page_margins.header = ws.page_margins.footer = 0.3
+    ws.print_options.horizontalCentered = True
+    ws.oddHeader.center.text = "&A"
+    ws.oddHeader.center.size = 9
+    ws.oddFooter.left.text = footer.replace("&", "&&")
+    ws.oddFooter.left.size = 8
+    ws.oddFooter.right.text = "Página &P de &N"
+    ws.oddFooter.right.size = 8
+
+
 def build(data: ReportData) -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -755,6 +808,11 @@ def build(data: ReportData) -> bytes:
         _compositions(compositions, analytic, data)
     _spreadsheet(spreadsheet, data)
     _summary(summary, data)
+
+    budget = data.budget
+    footer = f"{budget.project.code} · {budget.description or f'Orçamento {budget.pk}'} · {timezone.localtime():%d/%m/%Y}"
+    for ws in workbook.worksheets:
+        _print_setup(ws, footer)
 
     output = BytesIO()
     workbook.save(output)
