@@ -1,21 +1,20 @@
 """Composições próprias a partir dos materiais asfálticos.
 
-Na tela dos materiais asfálticos, por material:
+Na tela dos materiais asfálticos, o usuário escolhe um material da tela e
+o tipo da composição; cada uma é principal e entra num serviço do
+orçamento (existente ou novo) com o fator e o BDI informados:
 
-- auxiliar "Transporte de <material>" (unidade t, produção 1): uma linha
-  AX por via com a composição de transporte do SICRO (R$/t·km) e
-  quantidade = km da origem adotada. O composition-engine chega ao mesmo
-  frete da tela (Σ km × custo do transporte), sem ICMS e sem BDI;
-- principal "Fornecimento e transporte de <material>" (unidade do
-  material, produção 1): o material do SICRO (1 unidade) + a auxiliar
-  (t por unidade). O material vale pelo preço do SICRO ou pela
+- "Aquisição de <descrição do material>" (unidade do material, produção
+  1): o material do SICRO (1 unidade). Vale o preço do SICRO ou o da
   substituição do orçamento (ANP + ICMS, Cotações);
-- a principal entra num serviço do orçamento (existente ou novo) com o
-  fator e o BDI informados. Na soma dos planos de trabalho, a quantidade
-  do serviço vem dos planos.
+- "Transporte de <descrição do material>" (t, produção 1): uma linha AX
+  por via com a composição de transporte do SICRO (R$/t·km) e quantidade
+  = km da origem adotada. O composition-engine chega ao mesmo frete da
+  tela (Σ km × custo do transporte), sem ICMS e sem BDI.
 
-Criar de novo para o mesmo material atualiza a auxiliar (origem e km do
-momento) e reaproveita a principal.
+Os nomes são sempre esses. Criar de novo para o mesmo material e tipo
+atualiza a composição (nome e, no transporte, origem e km do momento).
+Na soma dos planos de trabalho, a quantidade do serviço vem dos planos.
 """
 
 from __future__ import annotations
@@ -46,6 +45,8 @@ class AsphaltCompositionError(Exception):
 @dataclass
 class Created:
     record: AsphaltComposition
+    item: OwnItem
+    kind: str
     budget_composition: BudgetComposition | None
     service: BudgetService | None
     warnings: list[str] = field(default_factory=list)
@@ -59,16 +60,6 @@ def _origin_with_freight(result):
     if not with_freight:
         return None
     return min(with_freight, key=lambda item: (item.freight, item.origin.id))
-
-
-def _mass(material, origin) -> Decimal:
-    """t por unidade do material: 1 para o material em t; senão a do frete."""
-    if material.unit.strip().lower() == "t":
-        return Decimal(1)
-    total = sum((line.cost for line in origin.freight_lines), Decimal(0))
-    if not total:
-        return Decimal(1)
-    return (origin.freight / total).quantize(QUANTITY)
 
 
 def _why_no_freight(result) -> str:
@@ -110,7 +101,17 @@ def _auxiliary_rows(origin, mass_unit="t") -> list[dict]:
     ]
 
 
-def _main_rows(material, auxiliary: OwnItem, mass: Decimal) -> list[dict]:
+ACQUISITION = "ACQUISITION"
+TRANSPORT = "TRANSPORT"
+KINDS = (ACQUISITION, TRANSPORT)
+
+
+def composition_name(kind: str, material) -> str:
+    prefix = "Aquisição de " if kind == ACQUISITION else "Transporte de "
+    return (prefix + material.description)[:250]
+
+
+def _acquisition_rows(material) -> list[dict]:
     return [
         {
             "input_group": "MA",
@@ -120,85 +121,86 @@ def _main_rows(material, auxiliary: OwnItem, mass: Decimal) -> list[dict]:
             "quantity": Decimal(1),
             "input_use": None,
             "proprietary_item": "",
-        },
-        {
-            "input_group": "AX",
-            "code": auxiliary.code,
-            "description": auxiliary.description,
-            "unit": auxiliary.unit,
-            "quantity": mass,
-            "input_use": None,
-            "proprietary_item": "",
-        },
+        }
     ]
+
+
+def _refresh(item: OwnItem, name: str, unit: str, user_id) -> None:
+    item.description = name
+    item.unit = unit
+    item.production = Decimal(1)
+    item.updated_by_user_id = user_id
+    item.save()
 
 
 def create(
     budget: Budget,
     material_code: str,
     *,
+    kind: str,
     service: BudgetService | None,
     new_service: dict | None,
     factor: Decimal,
     budget_bdi_id: int,
     user_id: int | None,
 ) -> Created:
-    """Monta (ou atualiza) a auxiliar e a principal e põe a principal no serviço."""
+    """Monta (ou atualiza) a composição do tipo e a põe no serviço."""
+    if kind not in KINDS:
+        raise AsphaltCompositionError(f"Tipo de composição inválido: {kind}.")
     report = build_report(budget)
     result = next((item for item in report.materials if item.material.code == material_code), None)
     if result is None:
         raise AsphaltCompositionError(f"{material_code} não é um material asfáltico com preço da ANP.")
-    origin = _origin_with_freight(result)
-    if origin is None:
-        raise AsphaltCompositionError(_why_no_freight(result), conflict=True)
-
     material = result.material
-    project = budget.project
-    mass = _mass(material, origin)
+    origin = None
+    if kind == TRANSPORT:
+        origin = _origin_with_freight(result)
+        if origin is None:
+            raise AsphaltCompositionError(_why_no_freight(result), conflict=True)
+
     warnings: list[str] = []
-    if not budget.input_substitutions.filter(group="MA", sicro_code=material.code).exists():
+    if kind == ACQUISITION and not budget.input_substitutions.filter(group="MA", sicro_code=material.code).exists():
         warnings.append(
             f"{material.code} está com o preço do SICRO na composição: use \"Substituir\" para o preço "
             "calculado (ANP + ICMS)."
         )
 
+    name = composition_name(kind, material)
+    unit = material.unit if kind == ACQUISITION else "t"
     with transaction.atomic():
         record = AsphaltComposition.objects.select_for_update().filter(
             budget=budget, material_code=material.code
         ).first()
-        auxiliary_name = f"Transporte de {material.description} - origem {origin.origin.name}"
         if record is None:
-            auxiliary = _new_item(project, OwnItem.Kind.COMPOSITION, auxiliary_name, "t", user_id)
-            main = _new_item(
-                project, OwnItem.Kind.COMPOSITION, f"Fornecimento e transporte de {material.description}",
-                material.unit, user_id,
-            )
-            record = AsphaltComposition(budget=budget, material_code=material.code, auxiliary=auxiliary, main=main)
+            record = AsphaltComposition(budget=budget, material_code=material.code)
+        field_name = "acquisition" if kind == ACQUISITION else "transport"
+        item = getattr(record, field_name)
+        if item is None:
+            item = _new_item(budget.project, OwnItem.Kind.COMPOSITION, name, unit, user_id)
+            setattr(record, field_name, item)
         else:
-            auxiliary, main = record.auxiliary, record.main
-            auxiliary.description = auxiliary_name[:250]
-            auxiliary.production = Decimal(1)
-            auxiliary.updated_by_user_id = user_id
-            auxiliary.save()
-        own_compositions.replace_items(auxiliary, _auxiliary_rows(origin))
-        own_compositions.replace_items(main, _main_rows(material, auxiliary, mass))
-        record.origin_id = origin.origin.id
-        record.origin_name = origin.origin.name[:200]
+            _refresh(item, name, unit, user_id)
+        if kind == ACQUISITION:
+            own_compositions.replace_items(item, _acquisition_rows(material))
+        else:
+            own_compositions.replace_items(item, _auxiliary_rows(origin))
+            record.origin_id = origin.origin.id
+            record.origin_name = origin.origin.name[:200]
         record.save()
 
         if new_service is not None:
             service = BudgetService.objects.create(
-                budget=budget, **{**new_service, "code": new_service.get("code") or main.code}
+                budget=budget, **{**new_service, "code": new_service.get("code") or item.code}
             )
         budget_composition = None
         if service is not None:
-            budget_composition = service.compositions.filter(composition_id=main.code).first()
+            budget_composition = service.compositions.filter(composition_id=item.code).first()
             if budget_composition is None:
-                existing = budget.compositions.filter(composition_id=main.code).first()
+                existing = budget.compositions.filter(composition_id=item.code).first()
                 budget_composition = BudgetComposition.objects.create(
                     budget=budget,
                     service=service,
-                    composition_id=main.code,
+                    composition_id=item.code,
                     reference_base_date=(
                         existing.reference_base_date if existing else transport_reference(budget)
                     ),
@@ -209,4 +211,7 @@ def create(
                 budget_composition.factor = factor
                 budget_composition.budget_bdi_id = budget_bdi_id
                 budget_composition.save(update_fields=["factor", "budget_bdi"])
-    return Created(record=record, budget_composition=budget_composition, service=service, warnings=warnings)
+    return Created(
+        record=record, item=item, kind=kind, budget_composition=budget_composition, service=service,
+        warnings=warnings,
+    )

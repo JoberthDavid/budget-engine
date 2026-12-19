@@ -92,18 +92,33 @@ class AsphaltOriginRoute(models.Model):
 class AsphaltComposition(models.Model):
     """Composições próprias criadas na tela dos materiais asfálticos.
 
-    Por orçamento e material: a auxiliar com o transporte calculado (as
-    composições de transporte do SICRO por via × km da origem adotada) e a
-    principal (o material + a auxiliar), que vai a um serviço do orçamento
-    com o BDI escolhido. Criar de novo para o mesmo material atualiza a
-    auxiliar com a origem e os km do momento."""
+    Por orçamento e material escolhido, duas composições principais
+    independentes, cada uma no serviço, com o fator e o BDI que o usuário
+    escolher:
+
+    - acquisition: "Aquisição de <material>" (unidade do material), o
+      material do SICRO (1 unidade), que vale o preço da substituição
+      (ANP + ICMS) quando houver;
+    - transport: "Transporte de <material>" (t), as composições de
+      transporte do SICRO por via × km da origem adotada.
+
+    combined guarda a antiga principal "Fornecimento e transporte de
+    <material>" (material + transporte) de registros anteriores; não é
+    mais criada. Criar de novo atualiza a composição (nome, origem e km)."""
 
     budget = models.ForeignKey(Budget, on_delete=models.CASCADE, related_name="asphalt_compositions")
     material_code = models.CharField(max_length=20)
-    auxiliary = models.ForeignKey("own_items.OwnItem", on_delete=models.CASCADE, related_name="+")
-    main = models.ForeignKey("own_items.OwnItem", on_delete=models.CASCADE, related_name="+")
-    # Origem (id do pricebook-engine) e nome dela quando a auxiliar foi montada.
-    origin_id = models.PositiveIntegerField()
+    acquisition = models.ForeignKey(
+        "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    transport = models.ForeignKey(
+        "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    combined = models.ForeignKey(
+        "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    # Origem (id do pricebook-engine) e nome dela quando o transporte foi montado.
+    origin_id = models.PositiveIntegerField(null=True, blank=True)
     origin_name = models.CharField(max_length=200, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
 

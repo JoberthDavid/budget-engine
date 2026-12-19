@@ -7,11 +7,13 @@ PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "adjustment_inde
                                                "destination", "destination_latitude",
                                                "destination_longitude", "route_factor"}
 POST  budgets/<id>/asphalt-materials/compositions
-      {"material_code", "factor", "budget_bdi_id", e "service_id" ou
+      {"material_code", "kind": "ACQUISITION" | "TRANSPORT", "factor",
+       "budget_bdi_id", e "service_id" ou
        "new_service": {"code", "description", "unit", "quantity"}}:
-      cria (ou atualiza) a composição auxiliar com o transporte calculado
-      da origem adotada e a principal (material + auxiliar) e põe a
-      principal no serviço com o fator e o BDI (asphalt/compositions.py)
+      cria (ou atualiza) "Aquisição de <material>" (o material) ou
+      "Transporte de <material>" (o transporte calculado da origem
+      adotada) e a põe no serviço com o fator e o BDI
+      (asphalt/compositions.py)
 PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
       {"routes": [{"origin_id": 3, "km_ln": "0", "km_rp": "12",
                    "km_pv": "180.5", "km_fo": "0"}]}
@@ -199,22 +201,30 @@ def _composition(material, substitution) -> dict:
     }
 
 
+def _own_item(item, used: dict[str, list[int]]) -> dict | None:
+    if item is None:
+        return None
+    return {
+        "id": item.pk,
+        "code": item.code,
+        "description": item.description,
+        # Serviços do orçamento (id) em que a composição está.
+        "service_ids": used.get(item.code, []),
+    }
+
+
 def _own_composition(record, used: dict[str, list[int]]) -> dict | None:
     """Composições próprias criadas para o material nesta tela."""
     if record is None:
         return None
     return {
         "id": record.pk,
-        "auxiliary_id": record.auxiliary_id,
-        "auxiliary_code": record.auxiliary.code,
-        "auxiliary_description": record.auxiliary.description,
-        "main_id": record.main_id,
-        "main_code": record.main.code,
-        "main_description": record.main.description,
+        "acquisition": _own_item(record.acquisition, used),
+        "transport": _own_item(record.transport, used),
+        # Antiga principal "Fornecimento e transporte" (não é mais criada).
+        "combined": _own_item(record.combined, used),
         "origin_id": record.origin_id,
         "origin_name": record.origin_name,
-        # Serviços do orçamento (id) em que a principal está.
-        "service_ids": used.get(record.main.code, []),
     }
 
 
@@ -222,11 +232,19 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
     report = build_report(budget)
     records = {
         row.material_code: row
-        for row in AsphaltComposition.objects.filter(budget=budget).select_related("auxiliary", "main")
+        for row in AsphaltComposition.objects.filter(budget=budget).select_related(
+            "acquisition", "transport", "combined"
+        )
     }
+    own_codes = [
+        item.code
+        for row in records.values()
+        for item in (row.acquisition, row.transport, row.combined)
+        if item is not None
+    ]
     used: dict[str, list[int]] = {}
     for code, service_id in budget.compositions.filter(
-        composition_id__in=[row.main.code for row in records.values()]
+        composition_id__in=own_codes
     ).values_list("composition_id", "service_id").order_by("service_id"):
         used.setdefault(code, []).append(service_id)
     # Substituição do material do SICRO no orçamento (Cotações ou esta tela).
@@ -386,6 +404,7 @@ class NewServiceSerializer(serializers.Serializer):
 
 class CompositionCreateSerializer(serializers.Serializer):
     material_code = serializers.CharField(max_length=20)
+    kind = serializers.ChoiceField(choices=asphalt_compositions.KINDS)
     factor = serializers.DecimalField(max_digits=20, decimal_places=6)
     budget_bdi_id = serializers.IntegerField(min_value=1)
     service_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
@@ -429,6 +448,7 @@ def budget_asphalt_compositions(request, budget_id: int):
         created = asphalt_compositions.create(
             budget,
             data["material_code"].strip().upper(),
+            kind=data["kind"],
             service=service,
             new_service=new_service,
             factor=data["factor"],
@@ -443,8 +463,10 @@ def budget_asphalt_compositions(request, budget_id: int):
     record = created.record
     return _response(budget, status.HTTP_201_CREATED, extra={"created": {
         "material_code": record.material_code,
-        "auxiliary_code": record.auxiliary.code,
-        "main_code": record.main.code,
+        "kind": created.kind,
+        "id": created.item.pk,
+        "code": created.item.code,
+        "description": created.item.description,
         "service_id": created.service.pk if created.service else None,
         "budget_composition_id": created.budget_composition.pk if created.budget_composition else None,
         "warnings": created.warnings,
