@@ -210,6 +210,16 @@ class ReportAPITests(ReportBase):
         self.assertEqual(book["Resumo"].page_setup.orientation, "portrait")
         self.assertEqual(book["BDI"].page_setup.orientation, "portrait")
         self.assertEqual(book["Orçamento"].page_setup.orientation, "landscape")
+        for ws in book.worksheets:
+            self.assertFalse(ws.sheet_view.showGridLines)
+            self.assertEqual(ws.sheet_view.zoomScale, 90)
+            self.assertIn("Data-base 07/2023", ws["A3"].value or "")
+        budget_sheet = book["Orçamento"]
+        self.assertEqual(budget_sheet["A5"].value, "Item")
+        self.assertTrue(budget_sheet["A5"].fill.fgColor.rgb.endswith("D9E5F4"))
+        self.assertEqual(budget_sheet["A6"].alignment.horizontal, "left")
+        self.assertEqual(budget_sheet["F6"].alignment.horizontal, "right")
+        self.assertTrue(budget_sheet["A11"].fill.fgColor.rgb.endswith("D9E5F4"))
         # Cabeçalho da tabela repetido em cada página.
         header = [row[0].row for row in book["Orçamento"].iter_rows() if row[0].value == "Item"][0]
         self.assertEqual(book["Orçamento"].print_title_rows, f"${header}:${header}")
