@@ -15,7 +15,7 @@ def _critical(issues):
     return [issue for issue in issues if issue.severity == "CRITICAL"]
 
 
-def _service(service_id, *compositions, bdi=None):
+def _service(service_id, *compositions, bdi=None, factor="1"):
     return ServiceItemInput(
         id=service_id,
         code=f"S{service_id}",
@@ -26,7 +26,7 @@ def _service(service_id, *compositions, bdi=None):
             CompositionItemInput(
                 composition_id=code,
                 reference_base_date=date,
-                factor=Decimal("1"),
+                factor=Decimal(factor),
                 budget_bdi_id=bdi,
             )
             for code, date in compositions
@@ -46,12 +46,12 @@ def _request(*services):
     )
 
 
-def _calculator():
+def _calculator(unit_cost="100.00"):
     calculator = Mock()
     calculator.calculate.side_effect = lambda **kwargs: CalculatedComposition(
         composition_id=kwargs["composition_id"],
         reference_base_date=kwargs["reference_base_date"],
-        unit_cost=Decimal("100.00"),
+        unit_cost=Decimal(unit_cost),
     )
     return calculator
 
@@ -66,6 +66,24 @@ def test_mesma_composicao_com_mesma_data_base_em_servicos_diferentes():
 
     assert _critical(issues) == []
     assert budget.total_cost == Decimal("2000.00")
+
+
+def test_fator_com_dez_casas_preserva_precisao_no_custo_calculado():
+    _, budget, issues = CalculateBudget(_calculator("1000000")).execute(
+        _request(
+            _service(
+                "1",
+                ("4915757", "2023-07-01"),
+                factor="1.1234567891",
+            )
+        )
+    )
+
+    assert _critical(issues) == []
+    composition = budget.services[0].compositions[0]
+    assert composition.factor == Decimal("1.1234567891")
+    # 1.000.000 × 1,1234567891 × 10, arredondado apenas ao centavo.
+    assert composition.total_cost == Decimal("11234567.89")
 
 
 def test_mesma_composicao_com_datas_base_diferentes_e_rejeitada():
