@@ -133,7 +133,7 @@ class FitAPITests(TestCase):
         self.assertEqual(issues, [])
 
     def test_marcada_sem_fit_gravado_nao_recebe(self):
-        BudgetComposition.objects.filter(pk=self.c1.pk).update(fit_applies=True)
+        BudgetCompositionFit.objects.create(composition=self.c1, applies=True)
 
         self.assertEqual(fit_percentages(self.calculation_request()), ({}, []))
 
