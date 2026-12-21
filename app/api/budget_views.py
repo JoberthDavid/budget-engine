@@ -81,6 +81,7 @@ def _budget_detail_queryset():
         "mowing_workload__calculation",
         "mowing_workload__location",
     ).prefetch_related(
+        "mowing_workload__calculation__stations",
         "budget_domains",
         "service_groups",
         Prefetch(

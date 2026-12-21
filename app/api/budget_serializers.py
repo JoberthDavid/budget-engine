@@ -2,6 +2,8 @@ from rest_framework import serializers
 
 from bdi.models import BDI, BudgetBDI
 
+from ner.api.serializers import NERCalculationResponseSerializer
+
 from app.models import (
     Budget,
     BudgetComposition,
@@ -468,4 +470,7 @@ class BudgetDetailSerializer(BudgetSerializer):
             "calculation_id": calculation.pk,
             "ner": calculation.ner,
             "location_name": workload.location.name,
+            # Snapshot integral do cálculo, incluindo ponto, parâmetros e
+            # estações efetivamente utilizadas. A tela não precisa recalcular.
+            "calculation": NERCalculationResponseSerializer(calculation).data,
         }
