@@ -348,6 +348,8 @@ def work_plan_services(request, plan_id):
     serializer.is_valid(raise_exception=True)
     items = serializer.validated_data["services"]
     fit_items = serializer.validated_data.get("fit_applies")
+    if fit_items is not None and budget.quantity_source != Budget.QuantitySource.WORK_PLANS:
+        return _error("fit_applies", "A seleção FIT por plano só está disponível quando as quantidades vêm dos planos de trabalho.")
     ids = {item["service_id"] for item in items}
     known = set(budget.services.filter(pk__in=ids).values_list("pk", flat=True))
     missing = sorted(ids - known)
