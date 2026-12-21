@@ -81,6 +81,8 @@ class BudgetDomainSerializer(serializers.ModelSerializer):
 
 
 class BudgetCompositionSerializer(serializers.ModelSerializer):
+    # Opcional para compatibilidade com clientes antigos; o eng-app envia a unidade do catálogo.
+    unit = serializers.CharField(max_length=50, required=False, allow_blank=True)
     budget_bdi_id = serializers.IntegerField(required=False, allow_null=True)
     fit_applies = serializers.BooleanField(required=False, write_only=True)
 
@@ -116,6 +118,7 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
             "id",
             "label",
             "composition_id",
+            "unit",
             "reference_base_date",
             "factor",
             "budget_bdi_id",

@@ -198,16 +198,21 @@ def sync(budget: Budget, report, *, user_id=None) -> Synced:
         record.service = service
         record.save()
 
-        if not service.compositions.filter(composition_id=main.code).exists():
+        budget_composition = service.compositions.filter(composition_id=main.code).first()
+        if budget_composition is None:
             BudgetComposition.objects.create(
                 budget=budget,
                 service=service,
                 composition_id=main.code,
+                unit=main.unit,
                 reference_base_date=transport_reference(budget),
                 factor=ONE,
                 budget_bdi_id=_default_bdi_id(budget),
             )
             messages.append(f"Composição {main.code} incluída no serviço {service.code} com fator 1.")
+        elif not budget_composition.unit:
+            budget_composition.unit = main.unit
+            budget_composition.save(update_fields=["unit"])
         _add_to_plan(budget, service, messages)
     plans.sync_budget_quantities(budget)
     return Synced(record, created=created, messages=messages)

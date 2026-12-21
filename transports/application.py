@@ -347,6 +347,7 @@ def import_transport_compositions(budget: Budget, port, cache=None) -> tuple[lis
                 service_id=service.id,
                 budget_bdi_id=parent.budget_bdi_id,
                 composition_id=item.transport_code,
+                unit=item.transport_unit,
                 reference_base_date=item.reference_base_date,
                 factor=item.factor,
                 transport_parent=parent,

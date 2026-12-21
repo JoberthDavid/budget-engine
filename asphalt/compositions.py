@@ -201,6 +201,7 @@ def create(
                     budget=budget,
                     service=service,
                     composition_id=item.code,
+                    unit=item.unit,
                     reference_base_date=(
                         existing.reference_base_date if existing else transport_reference(budget)
                     ),
@@ -209,8 +210,9 @@ def create(
                 )
             else:
                 budget_composition.factor = factor
+                budget_composition.unit = item.unit
                 budget_composition.budget_bdi_id = budget_bdi_id
-                budget_composition.save(update_fields=["factor", "budget_bdi"])
+                budget_composition.save(update_fields=["factor", "unit", "budget_bdi"])
     return Created(
         record=record, item=item, kind=kind, budget_composition=budget_composition, service=service,
         warnings=warnings,
