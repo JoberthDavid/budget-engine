@@ -88,6 +88,10 @@ def fit_percentages(
 
     if "fit_applies" in request.overrides:
         marked = {key for key, applies in request.overrides["fit_applies"].items() if applies}
+    elif budget.quantity_source == Budget.QuantitySource.WORK_PLANS:
+        # No cálculo consolidado, a seleção FIT do orçamento não é mais a fonte
+        # de verdade: cada plano usa a sua seleção (resolvida em plan_calculation_request).
+        marked = set()
     else:
         marked = {
             (str(service_id), code)
