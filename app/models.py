@@ -316,8 +316,8 @@ class BudgetComposition(models.Model):
     reference_base_date = models.DateField()
 
     factor = models.DecimalField(
-        max_digits=20,
-        decimal_places=6,
+        max_digits=24,
+        decimal_places=10,
     )
 
     # Composição de transporte importada pelos transportes do orçamento

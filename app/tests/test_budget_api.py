@@ -329,6 +329,35 @@ class BudgetContentTests(BudgetApiTestCase):
             format="json",
         )
 
+    def test_factor_preserves_ten_decimal_places_on_create_patch_and_detail(self):
+        service = self.add_service()
+        created = self.client.post(
+            f"/services/{service['id']}/compositions",
+            {
+                "composition_id": "0919013",
+                "reference_base_date": "2023-01-01",
+                "factor": "1.1234567891",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        composition = created.json()
+        self.assertEqual(composition["factor"], "1.1234567891")
+
+        patched = self.client.patch(
+            f"/budget-compositions/{composition['id']}",
+            {"factor": "2.9876543219"},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200, patched.content)
+        self.assertEqual(patched.json()["factor"], "2.9876543219")
+
+        detail = self.client.get(f"/budgets/{self.budget['id']}").json()
+        self.assertEqual(
+            detail["services"][0]["compositions"][0]["factor"],
+            "2.9876543219",
+        )
+
     def test_same_composition_keeps_one_reference_date_in_the_budget(self):
         first = self.add_service("S1")
         second = self.add_service("S2")
@@ -465,7 +494,7 @@ class BudgetContentTests(BudgetApiTestCase):
             format="json",
         )
         self.assertEqual(patched.status_code, 200)
-        self.assertEqual(patched.json()["factor"], "0.500000")
+        self.assertEqual(patched.json()["factor"], "0.5000000000")
 
         renamed = self.client.patch(
             f"/services/{service['id']}",
