@@ -110,7 +110,7 @@ def _load_plan(plan_id) -> WorkPlan:
 
 
 def _structure(budget: Budget) -> dict:
-    services = budget.services.select_related("group").prefetch_related("compositions").order_by("label", "id")
+    services = budget.services.select_related("group").prefetch_related("compositions__fit_configuration").order_by("label", "id")
     return {
         "budget_id": budget.pk,
         "budget_status": budget.status,
@@ -134,6 +134,11 @@ def _structure(budget: Budget) -> dict:
                         "composition_id": composition.composition_id,
                         "reference_base_date": composition.reference_base_date.isoformat(),
                         "factor": composition.factor,
+                        "fit_applies": (
+                            composition.fit_configuration.applies
+                            if hasattr(composition, "fit_configuration")
+                            else False
+                        ),
                     }
                     for composition in service.compositions.all()
                 ],
@@ -341,7 +346,6 @@ def work_plan_services(request, plan_id):
     missing = sorted(ids - known)
     if missing:
         return _error("services", f"Serviço(s) fora do orçamento: {', '.join(map(str, missing))}.")
-
     ner = application.budget_ner(budget)
     with transaction.atomic():
         for item in items:

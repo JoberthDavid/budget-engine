@@ -1,7 +1,7 @@
 """FIT do orçamento (UC-9): método, trechos e centros urbanos.
 
-As composições sujeitas ao FIT são marcadas uma a uma no orçamento
-(BudgetComposition.fit_applies, padrão falso).
+As composições sujeitas ao FIT são marcadas uma a uma numa tabela própria,
+com relacionamento 1:1 com BudgetComposition.
 
 O cálculo está em fit/domain/calculation.py. Sem registro (ou sem
 trechos), o orçamento não tem FIT e as composições saem como na
@@ -77,3 +77,23 @@ class FitUrbanCenter(models.Model):
 
     def __str__(self):
         return f"{self.city} ({self.perimeter_km} km)"
+
+
+
+class BudgetCompositionFit(models.Model):
+    """Configuração compartilhada de incidência do FIT por composição do orçamento."""
+
+    composition = models.OneToOneField(
+        "app.BudgetComposition",
+        on_delete=models.CASCADE,
+        related_name="fit_configuration",
+    )
+    applies = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "budget_composition_fits"
+
+    def __str__(self):
+        return f"FIT da composição {self.composition_id}: {self.applies}"

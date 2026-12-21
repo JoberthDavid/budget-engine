@@ -134,6 +134,7 @@ def materialize(plan: WorkPlan) -> None:
     WorkPlanService.objects.bulk_create(copies)
 
 
+
 def plan_calculation_request(plan: WorkPlan, ner=None):
     """Pedido de cálculo do orçamento com as quantidades do plano: serviços
     que o plano não mede ficam fora (aviso). Composições, BDI, FIT e
@@ -147,4 +148,8 @@ def plan_calculation_request(plan: WorkPlan, ner=None):
         replace(service, quantity=quantities.get(int(service.id), Decimal("0")))
         for service in request.services
     )
-    return replace(request, services=services, skip_zero_quantity=True)
+    return replace(
+        request,
+        services=services,
+        skip_zero_quantity=True,
+    )

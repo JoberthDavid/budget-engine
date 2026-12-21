@@ -7,7 +7,7 @@ from decimal import Decimal
 from app.domain.models import BudgetCalculationRequest, ValidationIssue
 from app.models import Budget
 from fit.domain import calculation
-from fit.models import BudgetFit
+from fit.models import BudgetCompositionFit, BudgetFit
 
 
 def default_settings(budget: Budget) -> calculation.FitSettings:
@@ -87,10 +87,10 @@ def fit_percentages(
     ]
 
     marked = {
-        (str(service_id), code)
-        for service_id, code in budget.compositions.filter(fit_applies=True).values_list(
-            "service_id", "composition_id"
-        )
+        (str(item.composition.service_id), item.composition.composition_id)
+        for item in BudgetCompositionFit.objects.filter(
+            composition__budget=budget, applies=True
+        ).select_related("composition")
     }
 
     return (
@@ -102,3 +102,23 @@ def fit_percentages(
         },
         issues,
     )
+
+
+def composition_fit_flags(budget: Budget) -> dict[int, bool]:
+    """Seleção FIT compartilhada, indexada pelo id da composição do orçamento."""
+    return {
+        item.composition_id: item.applies
+        for item in BudgetCompositionFit.objects.filter(composition__budget=budget)
+    }
+
+
+def save_composition_fit_flags(budget: Budget, flags: list[dict]) -> None:
+    """Atualiza a configuração global das composições indicadas."""
+    from app.models import BudgetComposition
+
+    for item in flags:
+        composition = BudgetComposition.objects.get(pk=item["composition_id"], budget_id=budget.pk)
+        record, _ = BudgetCompositionFit.objects.get_or_create(composition=composition)
+        if record.applies != item["fit_applies"]:
+            record.applies = item["fit_applies"]
+            record.save(update_fields=["applies", "updated_at"])

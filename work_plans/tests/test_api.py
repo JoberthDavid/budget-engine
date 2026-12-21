@@ -161,6 +161,40 @@ class WorkPlanAPITests(WorkPlanTestCase):
         )
         self.assertEqual(repeated.status_code, 400)
 
+    def test_fit_da_composicao_e_compartilhado_por_todos_os_planos(self):
+        self.use_work_plans()
+        first = self.create_plan("2026")
+        second = self.create_plan("2027", start="2027-01-01", end="2027-12-31")
+        compositions = list(self.budget.compositions.order_by("id"))
+        selected = compositions[0]
+        enabled = self.client.patch(
+            f"/budget-compositions/{selected.pk}", {"fit_applies": True}, format="json"
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.data)
+
+        for plan in (first, second):
+            data = self.client.get(f"/work-plans/{plan.pk}").data
+            flags = {
+                composition["id"]: composition["fit_applies"]
+                for service in data["services"]
+                for composition in service["compositions"]
+            }
+            self.assertTrue(flags[selected.pk])
+            self.assertFalse(flags[compositions[1].pk])
+
+        disabled = self.client.patch(
+            f"/budget-compositions/{selected.pk}", {"fit_applies": False}, format="json"
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.data)
+        for plan in (first, second):
+            data = self.client.get(f"/work-plans/{plan.pk}").data
+            flags = {
+                composition["id"]: composition["fit_applies"]
+                for service in data["services"]
+                for composition in service["compositions"]
+            }
+            self.assertFalse(flags[selected.pk])
+
     def test_calculo_do_plano_deixa_de_fora_o_que_ele_nao_mede(self):
         plan = self.create_plan("2026")
         self.measure_default(plan)
