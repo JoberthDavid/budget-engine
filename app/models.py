@@ -313,6 +313,14 @@ class BudgetComposition(models.Model):
         max_length=100,
     )
 
+    # Unidade da composição no momento em que ela foi incluída no orçamento.
+    # É uma cópia histórica: não depende de consultas futuras ao SICRO.
+    unit = models.CharField(
+        max_length=50,
+        blank=True,
+        default="",
+    )
+
     reference_base_date = models.DateField()
 
     factor = models.DecimalField(
