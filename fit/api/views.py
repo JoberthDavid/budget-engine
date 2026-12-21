@@ -96,6 +96,7 @@ def _issue(issue: calculation.FitIssue) -> dict:
 
 def _data(budget: Budget) -> dict:
     record, result = application.load(budget)
+    fit_flags = application.composition_fit_flags(budget)
     settings = (
         application.default_settings(budget)
         if record is None
@@ -123,7 +124,7 @@ def _data(budget: Budget) -> dict:
                 "service_code": composition.service.code,
                 "service_description": composition.service.description,
                 "composition_id": composition.composition_id,
-                "fit_applies": composition.fit_applies,
+                "fit_applies": fit_flags.get(composition.pk, False),
             }
             for composition in budget.compositions.select_related("service").order_by(
                 "service__label", "service_id", "label", "pk"

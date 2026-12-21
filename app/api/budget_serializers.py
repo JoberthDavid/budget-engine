@@ -81,10 +81,34 @@ class BudgetDomainSerializer(serializers.ModelSerializer):
 
 
 class BudgetCompositionSerializer(serializers.ModelSerializer):
-    budget_bdi_id = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-    )
+    budget_bdi_id = serializers.IntegerField(required=False, allow_null=True)
+    fit_applies = serializers.BooleanField(required=False, write_only=True)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        configuration = getattr(instance, "fit_configuration", None)
+        data["fit_applies"] = configuration.applies if configuration is not None else False
+        return data
+
+    def create(self, validated_data):
+        fit_applies = validated_data.pop("fit_applies", None)
+        instance = super().create(validated_data)
+        if fit_applies is not None:
+            from fit.models import BudgetCompositionFit
+            BudgetCompositionFit.objects.update_or_create(
+                composition=instance, defaults={"applies": fit_applies}
+            )
+        return instance
+
+    def update(self, instance, validated_data):
+        fit_applies = validated_data.pop("fit_applies", None)
+        instance = super().update(instance, validated_data)
+        if fit_applies is not None:
+            from fit.models import BudgetCompositionFit
+            BudgetCompositionFit.objects.update_or_create(
+                composition=instance, defaults={"applies": fit_applies}
+            )
+        return instance
 
     class Meta:
         model = BudgetComposition

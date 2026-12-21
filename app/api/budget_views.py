@@ -85,7 +85,7 @@ def _budget_detail_queryset():
         "service_groups",
         Prefetch(
             "services",
-            queryset=BudgetService.objects.prefetch_related("compositions"),
+            queryset=BudgetService.objects.prefetch_related("compositions__fit_configuration"),
         ),
         Prefetch(
             "budget_bdis",

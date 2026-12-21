@@ -8,6 +8,7 @@ from rest_framework.test import APIClient
 from app.application.calculate_budget import CalculateBudget
 from app.models import Budget, BudgetComposition, BudgetService, BudgetServiceGroup, Project
 from work_plans.models import WorkPlan, WorkPlanService
+from fit.models import BudgetCompositionFit
 
 
 class FakeCompositions:
@@ -161,52 +162,33 @@ class WorkPlanAPITests(WorkPlanTestCase):
         )
         self.assertEqual(repeated.status_code, 400)
 
-    def test_fit_por_composicao_no_plano_e_herdado_na_repeticao(self):
+    def test_fit_da_composicao_e_compartilhado_por_todos_os_planos(self):
         self.use_work_plans()
         first = self.create_plan("2026")
-        fit_ids = list(self.budget.compositions.order_by("id").values_list("id", flat=True))
-        saved = self.client.put(
-            f"/work-plans/{first.pk}/services",
-            {
-                "services": [],
-                "fit_applies": [
-                    {"composition_id": fit_ids[0], "fit_applies": True},
-                    {"composition_id": fit_ids[1], "fit_applies": False},
-                ],
-            },
-            format="json",
-        )
-        self.assertEqual(saved.status_code, 200, saved.data)
-        first_data = self.client.get(f"/work-plans/{first.pk}").data
-        flags = {
-            composition["id"]: composition["fit_applies"]
-            for service in first_data["services"]
-            for composition in service["compositions"]
-        }
-        self.assertTrue(flags[fit_ids[0]])
-        self.assertFalse(flags[fit_ids[1]])
+        second = self.create_plan("2027", start="2027-01-01", end="2027-12-31")
+        compositions = list(self.budget.compositions.order_by("id"))
+        selected = compositions[0]
+        BudgetCompositionFit.objects.create(composition=selected, applies=True)
 
-        repeated = self.create_plan(
-            "2027", start="2027-01-01", end="2027-12-31",
-            mode="REPEAT", source_plan_id=first.pk,
-        )
-        repeated_data = self.client.get(f"/work-plans/{repeated.pk}").data
-        repeated_flags = {
-            composition["id"]: composition["fit_applies"]
-            for service in repeated_data["services"]
-            for composition in service["compositions"]
-        }
-        self.assertEqual(repeated_flags, flags)
+        for plan in (first, second):
+            data = self.client.get(f"/work-plans/{plan.pk}").data
+            flags = {
+                composition["id"]: composition["fit_applies"]
+                for service in data["services"]
+                for composition in service["compositions"]
+            }
+            self.assertTrue(flags[selected.pk])
+            self.assertFalse(flags[compositions[1].pk])
 
-        # Ao transformar a repetição em plano independente, a seleção FIT é materializada.
-        self.client.patch(f"/work-plans/{repeated.pk}", {"mode": "INDEPENDENT"}, format="json")
-        independent = self.client.get(f"/work-plans/{repeated.pk}").data
-        independent_flags = {
-            composition["id"]: composition["fit_applies"]
-            for service in independent["services"]
-            for composition in service["compositions"]
-        }
-        self.assertEqual(independent_flags, flags)
+        BudgetCompositionFit.objects.filter(composition=selected).update(applies=False)
+        for plan in (first, second):
+            data = self.client.get(f"/work-plans/{plan.pk}").data
+            flags = {
+                composition["id"]: composition["fit_applies"]
+                for service in data["services"]
+                for composition in service["compositions"]
+            }
+            self.assertFalse(flags[selected.pk])
 
     def test_calculo_do_plano_deixa_de_fora_o_que_ele_nao_mede(self):
         plan = self.create_plan("2026")

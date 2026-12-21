@@ -9,7 +9,7 @@ from django.db import transaction
 
 from app.models import Budget, BudgetComposition, BudgetService
 from work_plans import domain
-from work_plans.models import WorkPlan, WorkPlanCompositionFit, WorkPlanService
+from work_plans.models import WorkPlan, WorkPlanService
 
 
 def budget_ner(budget: Budget):
@@ -50,25 +50,6 @@ def measurements(plan: WorkPlan) -> dict[int, WorkPlanService]:
     if source.mode == WorkPlan.Mode.REPEAT:
         return {}
     return {item.service_id: item for item in source.services.all()}
-
-
-def plan_fit_flags(plan: WorkPlan) -> dict[tuple[str, str], bool]:
-    """FIT efetivo do plano; planos em repetição herdam a seleção da origem."""
-    source = resolve_source(plan)
-    return {
-        (str(item.composition.service_id), item.composition.composition_id): True
-        for item in source.composition_fit_flags.select_related("composition").all()
-    }
-
-
-def save_plan_fit_flags(plan: WorkPlan, flags: list[dict]) -> None:
-    """Grava a seleção FIT de composições próprias do plano."""
-    for item in flags:
-        composition = BudgetComposition.objects.get(pk=item["composition_id"], budget_id=plan.budget_id)
-        record, _ = WorkPlanCompositionFit.objects.get_or_create(plan=plan, composition=composition)
-        if item["fit_applies"]:
-            continue
-        record.delete()
 
 
 def to_measurement(item: WorkPlanService) -> domain.Measurement:
@@ -152,12 +133,6 @@ def materialize(plan: WorkPlan) -> None:
     plan.services.all().delete()
     WorkPlanService.objects.bulk_create(copies)
 
-    source = resolve_source(plan)
-    WorkPlanCompositionFit.objects.filter(plan=plan).delete()
-    WorkPlanCompositionFit.objects.bulk_create([
-        WorkPlanCompositionFit(plan=plan, composition_id=item.composition_id)
-        for item in source.composition_fit_flags.all()
-    ])
 
 
 def plan_calculation_request(plan: WorkPlan, ner=None):
@@ -173,10 +148,8 @@ def plan_calculation_request(plan: WorkPlan, ner=None):
         replace(service, quantity=quantities.get(int(service.id), Decimal("0")))
         for service in request.services
     )
-    fit_flags = plan_fit_flags(plan)
     return replace(
         request,
         services=services,
         skip_zero_quantity=True,
-        overrides={**request.overrides, "fit_applies": fit_flags},
     )

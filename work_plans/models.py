@@ -112,18 +112,3 @@ class WorkPlanScheduleDistribution(models.Model):
                 fields=["schedule", "service", "month"], name="unique_work_plan_schedule_month"
             ),
         ]
-
-
-class WorkPlanCompositionFit(models.Model):
-    """Indica se uma composição recebe FIT em um plano específico."""
-
-    plan = models.ForeignKey(WorkPlan, on_delete=models.CASCADE, related_name="composition_fit_flags")
-    composition = models.ForeignKey(
-        "app.BudgetComposition", on_delete=models.CASCADE, related_name="work_plan_fit_flags"
-    )
-
-    class Meta:
-        db_table = "work_plan_composition_fit"
-        constraints = [
-            models.UniqueConstraint(fields=["plan", "composition"], name="unique_work_plan_composition_fit"),
-        ]
