@@ -329,6 +329,26 @@ class BudgetContentTests(BudgetApiTestCase):
             format="json",
         )
 
+    def test_composition_unit_is_persisted_and_returned(self):
+        service = self.add_service()
+        response = self.client.post(
+            f"/services/{service['id']}/compositions",
+            {
+                "composition_id": "0919013",
+                "unit": "m²",
+                "reference_base_date": "2023-01-01",
+                "factor": "1",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()["unit"], "m²")
+        self.assertEqual(BudgetComposition.objects.get().unit, "m²")
+
+        detail = self.client.get(f"/budgets/{self.budget['id']}").json()
+        self.assertEqual(detail["services"][0]["compositions"][0]["unit"], "m²")
+
     def test_factor_preserves_ten_decimal_places_on_create_patch_and_detail(self):
         service = self.add_service()
         created = self.client.post(
