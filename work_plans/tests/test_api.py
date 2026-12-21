@@ -162,6 +162,7 @@ class WorkPlanAPITests(WorkPlanTestCase):
         self.assertEqual(repeated.status_code, 400)
 
     def test_fit_por_composicao_no_plano_e_herdado_na_repeticao(self):
+        self.use_work_plans()
         first = self.create_plan("2026")
         fit_ids = list(self.budget.compositions.order_by("id").values_list("id", flat=True))
         saved = self.client.put(
