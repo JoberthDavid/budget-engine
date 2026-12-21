@@ -341,7 +341,7 @@ def work_plan_services(request, plan_id):
     serializer = MeasurementsSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     items = serializer.validated_data["services"]
-        ids = {item["service_id"] for item in items}
+    ids = {item["service_id"] for item in items}
     known = set(budget.services.filter(pk__in=ids).values_list("pk", flat=True))
     missing = sorted(ids - known)
     if missing:
