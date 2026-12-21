@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from app.models import Budget, BudgetComposition, BudgetService
+from app.models import Budget, BudgetService
 from work_plans import domain
 from work_plans.models import WorkPlan, WorkPlanService
 
