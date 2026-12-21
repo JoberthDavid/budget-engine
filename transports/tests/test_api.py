@@ -238,8 +238,8 @@ class TransportAPITests(TestCase):
         }
         # S1: 100 m³, C1 com fator 1, 1,5 t/m³; LN 2 km e PV 30 km.
         self.assertEqual(imported, {
-            "T-LN": (self.s1.pk, "3.000000", "300.000000", parent.pk),
-            "T-PV": (self.s1.pk, "45.000000", "4500.000000", parent.pk),
+            "T-LN": (self.s1.pk, "3.0000000000", "300.000000", parent.pk),
+            "T-PV": (self.s1.pk, "45.0000000000", "4500.000000", parent.pk),
         })
         rows = BudgetComposition.objects.filter(transport_parent=parent).order_by("composition_id")
         self.assertEqual(

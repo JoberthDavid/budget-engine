@@ -21,6 +21,7 @@ from decimal import Decimal
 VIAS = ("LN", "RP", "PV", "FO")
 ZERO = Decimal("0")
 MASS = Decimal("0.000001")
+COMPOSITION_FACTOR = Decimal("0.0000000001")
 KM = Decimal("0.001")
 MOMENTUM = Decimal("0.000001")
 UNIT_COST = Decimal("0.0001")
@@ -386,7 +387,7 @@ def transport_compositions(
             entry[2] += composition.factor * tf.factor * km
         for code in sorted(totals):
             description, unit, total = totals[code]
-            factor = total.quantize(MASS)
+            factor = total.quantize(COMPOSITION_FACTOR)
             if factor > 0:
                 result.append(
                     TransportComposition(
