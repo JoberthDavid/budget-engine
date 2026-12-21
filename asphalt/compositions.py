@@ -201,6 +201,7 @@ def create(
                     budget=budget,
                     service=service,
                     composition_id=item.code,
+                    unit=item.unit,
                     reference_base_date=(
                         existing.reference_base_date if existing else transport_reference(budget)
                     ),
