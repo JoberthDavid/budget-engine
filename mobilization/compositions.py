@@ -203,6 +203,7 @@ def sync(budget: Budget, report, *, user_id=None) -> Synced:
                 budget=budget,
                 service=service,
                 composition_id=main.code,
+                unit=main.unit,
                 reference_base_date=transport_reference(budget),
                 factor=ONE,
                 budget_bdi_id=_default_bdi_id(budget),
