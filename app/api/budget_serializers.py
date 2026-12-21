@@ -81,6 +81,7 @@ class BudgetDomainSerializer(serializers.ModelSerializer):
 
 
 class BudgetCompositionSerializer(serializers.ModelSerializer):
+    unit = serializers.CharField(max_length=50, required=True, allow_blank=False)
     budget_bdi_id = serializers.IntegerField(required=False, allow_null=True)
     fit_applies = serializers.BooleanField(required=False, write_only=True)
 
@@ -116,6 +117,7 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
             "id",
             "label",
             "composition_id",
+            "unit",
             "reference_base_date",
             "factor",
             "budget_bdi_id",
