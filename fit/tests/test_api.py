@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 from app.domain.models import BudgetCalculationRequest, CompositionItemInput, ServiceItemInput
 from app.models import Budget, BudgetComposition, BudgetService, Project
 from fit.application import fit_percentages
-from fit.models import BudgetFit
+from fit.models import BudgetCompositionFit, BudgetFit
 
 URL = "/budgets/{}/fit"
 
@@ -123,7 +123,7 @@ class FitAPITests(TestCase):
     def test_fit_so_nas_composicoes_marcadas(self):
         self.put(PAYLOAD)
         # A mesma composição em outro serviço segue sem FIT.
-        BudgetComposition.objects.filter(pk=self.c1.pk).update(fit_applies=True)
+        BudgetCompositionFit.objects.create(composition=self.c1, applies=True)
 
         response = self.client.get(self.url())
         self.assertEqual([item["fit_applies"] for item in response.data["compositions"]], [True, False, False])
@@ -143,9 +143,9 @@ class FitAPITests(TestCase):
 
         self.assertEqual(response.status_code, 200, response.data)
         self.assertTrue(response.data["fit_applies"])
-        self.c2.refresh_from_db()
-        self.assertTrue(self.c2.fit_applies)
+        self.assertTrue(BudgetCompositionFit.objects.get(composition=self.c2).applies)
         self.assertFalse(self.client.patch(url, {"fit_applies": False}, format="json").data["fit_applies"])
+        self.assertFalse(BudgetCompositionFit.objects.get(composition=self.c2).applies)
 
     def test_validacoes(self):
         for payload, field in (
