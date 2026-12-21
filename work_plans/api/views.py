@@ -95,8 +95,14 @@ class MeasurementSerializer(serializers.Serializer):
     justification = serializers.CharField(allow_blank=True, required=False)
 
 
+class CompositionFitSerializer(serializers.Serializer):
+    composition_id = serializers.IntegerField(min_value=1)
+    fit_applies = serializers.BooleanField()
+
+
 class MeasurementsSerializer(serializers.Serializer):
     services = MeasurementSerializer(many=True)
+    fit_applies = CompositionFitSerializer(many=True, required=False)
 
 
 def _load_budget(budget_id) -> Budget:
@@ -172,7 +178,12 @@ def _plan_data(plan: WorkPlan, **extra) -> dict:
     works = application.work_quantities(plan, ner)
     issues = []
     measurements = []
+    fit_flags = application.plan_fit_flags(plan)
     for service in structure["services"]:
+        for composition in service["compositions"]:
+            composition["fit_applies"] = fit_flags.get(
+                (str(service["id"]), composition["composition_id"]), False
+            )
         if service["id"] not in works:
             continue
         item, work = works[service["id"]]
@@ -336,14 +347,23 @@ def work_plan_services(request, plan_id):
     serializer = MeasurementsSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     items = serializer.validated_data["services"]
+    fit_items = serializer.validated_data.get("fit_applies")
     ids = {item["service_id"] for item in items}
     known = set(budget.services.filter(pk__in=ids).values_list("pk", flat=True))
     missing = sorted(ids - known)
     if missing:
         return _error("services", f"Serviço(s) fora do orçamento: {', '.join(map(str, missing))}.")
+    if fit_items is not None:
+        fit_ids = {item["composition_id"] for item in fit_items}
+        known_fit_ids = set(budget.compositions.filter(pk__in=fit_ids).values_list("pk", flat=True))
+        missing_fit = sorted(fit_ids - known_fit_ids)
+        if missing_fit:
+            return _error("fit_applies", f"Composição(ões) fora do orçamento: {', '.join(map(str, missing_fit))}.")
 
     ner = application.budget_ner(budget)
     with transaction.atomic():
+        if fit_items is not None:
+            application.save_plan_fit_flags(plan, fit_items)
         for item in items:
             item = dict(item)
             service_id = item.pop("service_id")

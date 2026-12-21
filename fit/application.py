@@ -86,12 +86,15 @@ def fit_percentages(
         for issue in result.issues
     ]
 
-    marked = {
-        (str(service_id), code)
-        for service_id, code in budget.compositions.filter(fit_applies=True).values_list(
-            "service_id", "composition_id"
-        )
-    }
+    if "fit_applies" in request.overrides:
+        marked = {key for key, applies in request.overrides["fit_applies"].items() if applies}
+    else:
+        marked = {
+            (str(service_id), code)
+            for service_id, code in budget.compositions.filter(fit_applies=True).values_list(
+                "service_id", "composition_id"
+            )
+        }
 
     return (
         {
