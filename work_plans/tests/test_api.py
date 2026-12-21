@@ -8,7 +8,6 @@ from rest_framework.test import APIClient
 from app.application.calculate_budget import CalculateBudget
 from app.models import Budget, BudgetComposition, BudgetService, BudgetServiceGroup, Project
 from work_plans.models import WorkPlan, WorkPlanService
-from fit.models import BudgetCompositionFit
 
 
 class FakeCompositions:
@@ -168,7 +167,10 @@ class WorkPlanAPITests(WorkPlanTestCase):
         second = self.create_plan("2027", start="2027-01-01", end="2027-12-31")
         compositions = list(self.budget.compositions.order_by("id"))
         selected = compositions[0]
-        BudgetCompositionFit.objects.create(composition=selected, applies=True)
+        enabled = self.client.patch(
+            f"/budget-compositions/{selected.pk}", {"fit_applies": True}, format="json"
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.data)
 
         for plan in (first, second):
             data = self.client.get(f"/work-plans/{plan.pk}").data
@@ -180,7 +182,10 @@ class WorkPlanAPITests(WorkPlanTestCase):
             self.assertTrue(flags[selected.pk])
             self.assertFalse(flags[compositions[1].pk])
 
-        BudgetCompositionFit.objects.filter(composition=selected).update(applies=False)
+        disabled = self.client.patch(
+            f"/budget-compositions/{selected.pk}", {"fit_applies": False}, format="json"
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.data)
         for plan in (first, second):
             data = self.client.get(f"/work-plans/{plan.pk}").data
             flags = {
