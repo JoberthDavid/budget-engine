@@ -72,13 +72,21 @@ class BudgetNERAPITests(TestCase):
         self.assertEqual(len(data["calculation"]["stations"]), 3)
 
         detail = self.client.get(f"/budgets/{self.budget.pk}").json()
+        self.assertEqual(detail["ner"]["calculation_id"], self.calculation["id"])
+        self.assertEqual(detail["ner"]["ner"], self.calculation["ner"])
+        self.assertEqual(detail["ner"]["location_name"], "Trecho A")
+        self.assertEqual(detail["ner"]["calculation"]["id"], self.calculation["id"])
         self.assertEqual(
-            detail["ner"],
-            {
-                "calculation_id": self.calculation["id"],
-                "ner": self.calculation["ner"],
-                "location_name": "Trecho A",
-            },
+            detail["ner"]["calculation"]["location"]["latitude"],
+            "-15.780000",
+        )
+        self.assertEqual(
+            len(detail["ner"]["calculation"]["stations"]),
+            3,
+        )
+        self.assertEqual(
+            detail["ner"]["calculation"]["stations"][0]["station_code"],
+            self.calculation["stations"][0]["station_code"],
         )
 
         other = self.create_calculation("Trecho B")
