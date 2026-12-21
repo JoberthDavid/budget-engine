@@ -13,9 +13,9 @@ PUT budgets/<id>/fit   grava e devolve o mesmo que o GET:
     listas (trechos, centros urbanos) trocam a lista gravada inteira.
     Frações: 0.03 = 3%.
 
-As composições sujeitas ao FIT são marcadas uma a uma no orçamento
-(campo fit_applies da composição, PATCH budget-compositions/<id>); aqui
-só aparecem, em "compositions", para conferência.
+As composições sujeitas ao FIT são marcadas uma a uma numa configuração
+1:1 com BudgetComposition, atualizada por PATCH budget-compositions/<id>;
+aqui só aparecem, em "compositions", para conferência.
 
 O cálculo está em fit/domain/calculation.py. O FIT entra no cálculo do
 orçamento nas composições marcadas (fit/application.py).
