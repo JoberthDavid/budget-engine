@@ -559,3 +559,123 @@ class BudgetComment(models.Model):
 
     def __str__(self):
         return f"Orçamento {self.budget_id}: {self.text[:40]}"
+
+
+
+class Canteiro(models.Model):
+    """Enquadramento físico de canteiro associado a um orçamento."""
+
+    class Nature(models.TextChoices):
+        ROAD_MAINTENANCE = "ROAD_MAINTENANCE", "Conservação rodoviária"
+
+    budget = models.OneToOneField(
+        Budget,
+        on_delete=models.CASCADE,
+        related_name="canteiro",
+    )
+    nature = models.CharField(
+        max_length=32,
+        choices=Nature.choices,
+        default=Nature.ROAD_MAINTENANCE,
+    )
+    # Fallback usado somente enquanto a extensão não estiver nos domínios SNV.
+    manual_segment_length_km = models.DecimalField(
+        max_digits=12,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
+    covered_land_ratio = models.DecimalField(
+        max_digits=5,
+        decimal_places=4,
+        default=0.5000,
+    )
+    feat = models.DecimalField(max_digits=6, decimal_places=4, default=0.0300)
+    k2 = models.DecimalField(max_digits=6, decimal_places=4, default=1.1100)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "canteiros"
+
+    @property
+    def segment_length_km(self):
+        domains = self.budget.budget_domains.all()
+        lengths = [
+            domain.final_km - domain.initial_km
+            for domain in domains
+            if domain.initial_km is not None and domain.final_km is not None
+        ]
+        if lengths:
+            return sum(lengths, start=0)
+        return self.manual_segment_length_km
+
+    @property
+    def cp(self):
+        length = self.segment_length_km
+        if length is None:
+            return None
+        return length / 100
+
+    @property
+    def duration_months(self):
+        schedule = getattr(self.budget, "schedule", None)
+        return schedule.duration_months if schedule is not None else None
+
+    @property
+    def covered_area_m2(self):
+        return sum(
+            (
+                row.unit_area_m2 * row.quantity
+                for row in self.installations.all()
+            ),
+            start=0,
+        )
+
+    @property
+    def land_area_m2(self):
+        if not self.covered_land_ratio:
+            return None
+        return self.covered_area_m2 / self.covered_land_ratio
+
+    def __str__(self):
+        return f"Canteiro do orçamento {self.budget_id}"
+
+
+class CanteiroInstallation(models.Model):
+    """Instalação de referência selecionada para um canteiro.
+
+    O catálogo pertence ao pricebook-engine; catalog_installation_id é uma
+    referência remota, e os snapshots preservam a memória de cálculo.
+    """
+
+    canteiro = models.ForeignKey(
+        Canteiro,
+        on_delete=models.CASCADE,
+        related_name="installations",
+    )
+    catalog_installation_id = models.PositiveIntegerField()
+    installation_code = models.CharField(max_length=32)
+    installation_name = models.CharField(max_length=160)
+    container_code = models.CharField(max_length=32)
+    container_description = models.CharField(max_length=200)
+    unit_area_m2 = models.DecimalField(max_digits=9, decimal_places=3)
+    quantity = models.PositiveSmallIntegerField(default=0)
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        db_table = "canteiro_installations"
+        ordering = ["position", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["canteiro", "catalog_installation_id"],
+                name="unique_canteiro_catalog_installation",
+            ),
+        ]
+
+    @property
+    def total_area_m2(self):
+        return self.unit_area_m2 * self.quantity
+
+    def __str__(self):
+        return self.installation_name
