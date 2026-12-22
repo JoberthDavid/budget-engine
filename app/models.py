@@ -619,12 +619,8 @@ class Canteiro(models.Model):
 
     @property
     def duration_months(self):
-        schedule = getattr(self.budget, "schedule", None)
-        if schedule is not None:
-            return schedule.duration_months
-
-        # Com WORK_PLANS, a duração do orçamento é o intervalo calendário
-        # que cobre os cronogramas dos planos, conforme UC-12.
+        # Quando o orçamento agrega planos, o cronograma canônico é a
+        # extensão de calendário dos cronogramas dos planos.
         if self.budget.quantity_source == Budget.QuantitySource.WORK_PLANS:
             from work_plans.models import WorkPlanSchedule
 
@@ -642,7 +638,9 @@ class Canteiro(models.Model):
                 for month, duration in periods
             )
             return end_index - start_index + 1
-        return None
+
+        schedule = getattr(self.budget, "schedule", None)
+        return schedule.duration_months if schedule is not None else None
 
     @property
     def covered_area_m2(self):
