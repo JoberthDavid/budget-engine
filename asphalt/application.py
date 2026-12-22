@@ -19,6 +19,7 @@ from decimal import Decimal
 
 from app.models import Budget
 from asphalt.domain import (
+    AnpPrice,
     VIA_NAMES,
     VIAS,
     Material,
