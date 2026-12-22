@@ -255,7 +255,7 @@ def build_report(budget: Budget) -> AsphaltReport:
     )
     from app.application.abc_inputs import value_compositions
 
-    request = budget_calculation_request(budget)
+    request = budget_calculation_request(budget, include_input_values=False)
     valued, valuation_issues, _ = value_compositions(
         request, get_composition_inputs(), get_composition_inputs_cache()
     )
