@@ -21,6 +21,7 @@ from app.models import Budget
 from asphalt.domain import (
     VIA_NAMES,
     VIAS,
+    Material,
     MaterialFreight,
     MaterialResult,
     Origin,
@@ -244,10 +245,46 @@ def build_report(budget: Budget) -> AsphaltReport:
         materials=[], bdi=_bdi(budget, config, messages), series=None, messages=messages,
     )
 
+    # A lista vem dos insumos MA usados nas composições deste orçamento;
+    # o produto ANP associado é escolhido e salvo por orçamento.
+    from app.api.abc_views import (
+        budget_calculation_request,
+        get_composition_inputs,
+        get_composition_inputs_cache,
+    )
+    from app.application.abc_inputs import value_compositions
+
+    request = budget_calculation_request(budget)
+    valued, valuation_issues, _ = value_compositions(
+        request, get_composition_inputs(), get_composition_inputs_cache()
+    )
+    messages.extend(issue.message for issue in valuation_issues)
+    material_rows: dict[str, tuple[str, str]] = {}
+    for composition in valued.values():
+        for item in composition.inputs:
+            if item.group == "MA":
+                material_rows.setdefault(item.code, (item.description, item.unit))
+
+    materials = []
+    for code, (description, unit) in sorted(material_rows.items()):
+        mapping = config.material_products.get(code) or {}
+        try:
+            product_id = int(mapping["product_id"]) if mapping.get("product_id") else None
+        except (TypeError, ValueError):
+            product_id = None
+        materials.append(
+            Material(
+                code=code,
+                description=description,
+                unit=unit,
+                anp_product_id=product_id,
+                anp_product_name=mapping.get("product_name"),
+            )
+        )
+
     port = get_asphalt_prices()
     try:
         origins = budget_origins(budget, port.origins(), messages)
-        materials = port.materials()
     except PricebookError as exc:
         messages.append(str(exc))
         return report
@@ -296,9 +333,13 @@ def build_report(budget: Budget) -> AsphaltReport:
     for material in materials:
         results = []
         for origin in origins:
-            if not origin.supplies(material.code):
+            if material.anp_product_id is not None and not origin.supplies(material.anp_product_id):
                 continue
-            price = anp.get(origin.uf, {}).get(material.code)
+            price = anp.get(origin.uf, {}).get(material.anp_product_id) if material.anp_product_id is not None else None
+            if price is not None:
+                unit_factor = {"t": Decimal("1000"), "kg": Decimal("1")}.get(material.unit.strip().lower())
+                if unit_factor is not None:
+                    price = AnpPrice(price.month, price.price * unit_factor, price.locality)
             results.append(
                 origin_result(
                     material=material,
