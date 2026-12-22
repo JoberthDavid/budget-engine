@@ -620,7 +620,29 @@ class Canteiro(models.Model):
     @property
     def duration_months(self):
         schedule = getattr(self.budget, "schedule", None)
-        return schedule.duration_months if schedule is not None else None
+        if schedule is not None:
+            return schedule.duration_months
+
+        # Com WORK_PLANS, a duração do orçamento é o intervalo calendário
+        # que cobre os cronogramas dos planos, conforme UC-12.
+        if self.budget.quantity_source == Budget.QuantitySource.WORK_PLANS:
+            from work_plans.models import WorkPlanSchedule
+
+            periods = list(
+                WorkPlanSchedule.objects.filter(plan__budget_id=self.budget_id)
+                .values_list("start_month", "duration_months")
+            )
+            if not periods:
+                return None
+            start_index = min(
+                month.year * 12 + month.month - 1 for month, _duration in periods
+            )
+            end_index = max(
+                month.year * 12 + month.month - 1 + duration - 1
+                for month, duration in periods
+            )
+            return end_index - start_index + 1
+        return None
 
     @property
     def covered_area_m2(self):
