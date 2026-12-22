@@ -122,10 +122,10 @@ class FakeAsphalt:
         self.materials_table = [CAP, EMULSION]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
         self.prices_table = {
-            "MG": {1: AnpPrice(month("2023-05"), D("3000"), "MG")},
+            "MG": {1: AnpPrice(month("2023-05"), D("3"), "MG")},
             "GO": {
-                1: AnpPrice(month("2023-07"), D("3200"), "GO"),
-                2: AnpPrice(month("2023-07"), D("2500"), "GO"),
+                1: AnpPrice(month("2023-07"), D("3.2"), "GO"),
+                2: AnpPrice(month("2023-07"), D("2.5"), "GO"),
             },
         }
         self.error = None
@@ -508,7 +508,7 @@ class AsphaltSubstitutionTests(AsphaltBase):
              "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
-        self.asphalt.prices_table["GO"]["M0104"] = AnpPrice(month("2023-07"), D("3320"), "GO")
+        self.asphalt.prices_table["GO"]["M0104"] = AnpPrice(month("2023-07"), D("3.32"), "GO")
         self.assertEqual(self.values()["M0104"]["value"], "4000.0000")
 
         # O valor não se altera à mão.
