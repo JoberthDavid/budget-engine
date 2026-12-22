@@ -44,8 +44,6 @@ class AsphaltBudgetConfig(models.Model):
         default=Decimal("1.30"),
         validators=[MinValueValidator(Decimal("1.00")), MaxValueValidator(Decimal("3.00"))],
     )
-    # Associação SICRO → produto ANP escolhida pelo usuário neste orçamento.
-    material_products = models.JSONField(default=dict, blank=True)
     # Composição de transporte do SICRO (R$/t·km) dos materiais asfálticos
     # por tipo de via, escolhida no orçamento (caminhão tanque, por exemplo).
     # Vale no lugar do transporte que o SICRO usa para o material; sem ela,

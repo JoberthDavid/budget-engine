@@ -103,14 +103,8 @@ def budget_composition_structures(budget: Budget) -> tuple[CompositionStructureI
     )
 
 
-def budget_calculation_request(
-    budget: Budget, *, include_input_values: bool = True
-) -> BudgetCalculationRequest:
-    """Pedido de cálculo a partir do orçamento gravado.
-
-    Materiais asfálticos chamam com include_input_values=False para descobrir
-    os insumos das composições sem recursar pelo preço das próprias substituições.
-    """
+def budget_calculation_request(budget: Budget) -> BudgetCalculationRequest:
+    """Pedido de cálculo a partir do orçamento gravado."""
     return BudgetCalculationRequest(
         budget_id=str(budget.pk),
         project_id=str(budget.project_id),
@@ -119,7 +113,7 @@ def budget_calculation_request(
         type_system=budget.type_system,
         monetary_base_date=budget.monetary_base_date.isoformat(),
         skip_zero_quantity=budget.quantity_source == Budget.QuantitySource.WORK_PLANS,
-        input_values=budget_input_values(budget) if include_input_values else (),
+        input_values=budget_input_values(budget),
         composition_structures=budget_composition_structures(budget),
         services=tuple(
             ServiceItemInput(
