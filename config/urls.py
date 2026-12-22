@@ -183,6 +183,7 @@ urlpatterns = [
         name="budget-comment-detail",
     ),
     path("budgets/<int:budget_id>/asphalt-materials", budget_asphalt_materials, name="budget-asphalt-materials"),
+    path("budgets/<int:budget_id>/asphalt-products", budget_asphalt_products, name="budget-asphalt-products"),
     path(
         "budgets/<int:budget_id>/asphalt-materials/compositions",
         budget_asphalt_compositions,
