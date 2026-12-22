@@ -37,16 +37,17 @@ class RouteTests(SimpleTestCase):
 class EquipmentCostTests(SimpleTestCase):
     route = Route(km={"PV": D("80")}, speeds=SPEEDS, loading_hours=D("1"))  # ida 2 h
 
-    def test_transportado_paga_ida_e_volta_do_transportador_e_chi_do_equipamento(self):
+    def test_transportado_cobra_transportador_sem_somar_chi_do_equipamento(self):
         cost = calculation.equipment_cost(item(calculation.TRANSPORTED, quantity=2), self.route)
         # Transportador: 2 × 2 + 1 = 5 h; equipamento parado: 2 + 1 = 3 h.
         self.assertEqual(cost.transporter_hours, D("5.0000"))
         self.assertEqual(cost.equipment_hours, D("3.0000"))
-        # 5 × 374,085 + 3 × 100 = 2.170,425 → 2.170,43 por viagem.
-        self.assertEqual(cost.trip_cost, D("2170.43"))
-        self.assertEqual(cost.mobilization_cost, D("4340.86"))
-        self.assertEqual(cost.demobilization_cost, D("4340.86"))
-        self.assertEqual(cost.total_cost, D("8681.72"))
+        # Só o transportador entra no custo: 5 × 374,085 = 1.870,425 → 1.870,43.
+        # O CHI do equipamento não é somado, embora as horas do equipamento sejam calculadas.
+        self.assertEqual(cost.trip_cost, D("1870.43"))
+        self.assertEqual(cost.mobilization_cost, D("3740.86"))
+        self.assertEqual(cost.demobilization_cost, D("3740.86"))
+        self.assertEqual(cost.total_cost, D("7481.72"))
 
     def test_por_meios_proprios_paga_so_a_ida_ao_chp(self):
         cost = calculation.equipment_cost(item(calculation.SELF_PROPELLED), self.route)

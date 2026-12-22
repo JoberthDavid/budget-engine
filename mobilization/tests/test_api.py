@@ -153,14 +153,15 @@ class MobilizationAPITests(MobilizationBase):
         data = response.data
         self.assertEqual(data["route"]["one_way_hours"], "2.0000")
         truck, grader = data["equipments"]
-        # Motoniveladora: (2×2+1) × 404,1817 + (2+1) × 100 = 2.320,9085 → 2.320,91 × 2.
+        # Motoniveladora: (2×2+1) × 404,1817 = 2.020,9085 → 2.020,91 × 2.
+        # O CHI do equipamento transportado não entra no custo.
         self.assertEqual(grader["transporter"]["code"], "E9666")
-        self.assertEqual(grader["trip_cost"], "2320.91")
-        self.assertEqual(grader["mobilization_cost"], "4641.82")
+        self.assertEqual(grader["trip_cost"], "2020.91")
+        self.assertEqual(grader["mobilization_cost"], "4041.82")
         # Caminhão: 2 h × 200 × 3 = 1.200,00.
         self.assertEqual(truck["mobilization_cost"], "1200.00")
-        self.assertEqual(data["mobilization_cost"], "5841.82")
-        self.assertEqual(data["total_cost"], "11683.64")
+        self.assertEqual(data["mobilization_cost"], "5241.82")
+        self.assertEqual(data["total_cost"], "10483.64")
         self.assertEqual(data["issues"], [])
         self.assertTrue(data["complete"])
 
