@@ -23,8 +23,8 @@ from quotations.domain.sicro import PricebookError
 from quotations.test_api import QuotationAPITestBase, month
 
 D = Decimal
-CAP = Material("M0104", "Cimento asfáltico CAP 50/70", "t")
-EMULSION = Material("M1946", "Emulsão asfáltica RR-1C", "t")
+CAP = Material("M0104", "Cimento asfáltico CAP 50/70", "t", 1, "Cimento asfáltico CAP 50/70")
+EMULSION = Material("M1946", "Emulsão asfáltica RR-1C", "t", 2, "Emulsão asfáltica RR-1C")
 TRANSPORTS = {
     "RP": Transport("RP", "5914359", "Transporte em revestimento primário"),
     "PV": Transport("PV", "5914374", "Transporte em rodovia pavimentada"),
@@ -105,12 +105,12 @@ class AsphaltDomainTests(SimpleTestCase):
         self.assertEqual([far.adopted, near.adopted, without_km.adopted], [False, True, False])
 
     def test_origem_fornece_so_os_materiais_listados(self):
-        self.assertTrue(origin(codes=()).supplies("M0104"))
-        self.assertFalse(origin(codes=("M1946",)).supplies("M0104"))
+        self.assertTrue(origin(codes=()).supplies(1))
+        self.assertFalse(origin(codes=(2,)).supplies(1))
 
 
 REFINERY = OriginRecord(1, "REGAP", "Betim", "MG", (), True)
-DISTRIBUTOR = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M0104", "M1946"), True)
+DISTRIBUTOR = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", (1, 2), True)
 INACTIVE = OriginRecord(3, "Inativa", "Paulínia", "SP", (), False)
 
 
@@ -120,10 +120,10 @@ class FakeAsphalt:
         self.materials_table = [CAP, EMULSION]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
         self.prices_table = {
-            "MG": {"M0104": AnpPrice(month("2023-05"), D("3000"), "MG")},
+            "MG": {1: AnpPrice(month("2023-05"), D("3000"), "MG")},
             "GO": {
-                "M0104": AnpPrice(month("2023-07"), D("3200"), "GO"),
-                "M1946": AnpPrice(month("2023-07"), D("2500"), "GO"),
+                1: AnpPrice(month("2023-07"), D("3200"), "GO"),
+                2: AnpPrice(month("2023-07"), D("2500"), "GO"),
             },
         }
         self.error = None
@@ -177,6 +177,13 @@ class AsphaltBase(QuotationAPITestBase):
         self.link = BudgetBDI.objects.create(budget=self.budget, bdi=bdi)
 
         self.refinery, self.distributor = REFINERY, DISTRIBUTOR
+        AsphaltBudgetConfig.objects.create(
+            budget=self.budget,
+            material_products={
+                "M0104": {"product_id": 1, "product_name": "Cimento asfáltico CAP 50/70"},
+                "M1946": {"product_id": 2, "product_name": "Emulsão asfáltica RR-1C"},
+            },
+        )
 
     def url(self, suffix=""):
         return f"/budgets/{self.budget.pk}/asphalt-materials{suffix}"
@@ -276,7 +283,7 @@ class AsphaltAPITests(AsphaltBase):
         self.assertTrue(any("5999999" in message for message in body["messages"]))
 
     def test_origem_restrita_aos_materiais_listados(self):
-        self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M1946",), True)
+        self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", (2,), True)
         body = self.configure()
         cap = body["materials"][0]
         self.assertEqual([item["origin_id"] for item in cap["origins"]], [self.refinery.id])
