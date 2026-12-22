@@ -402,9 +402,9 @@ class AdapterTests(SimpleTestCase):
 
         adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
         rows = [{"id": 5, "name": "REGAP", "municipality": "Betim", "uf": "mg",
-                 "material_codes": ["m0104"], "active": False, "notes": ""}]
+                 "product_ids": [1], "active": False, "notes": ""}]
         with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows) as reader:
-            self.assertEqual(adapter.origins(), [OriginRecord(5, "REGAP", "Betim", "MG", ("M0104",), False)])
+            self.assertEqual(adapter.origins(), [OriginRecord(5, "REGAP", "Betim", "MG", (1,), False)])
         self.assertEqual(reader.call_args.args[0], ORIGINS_PATH)
 
         rows[0].update(kind="refinaria", latitude="-19.977100", longitude="-44.095700")
@@ -420,22 +420,22 @@ class AdapterTests(SimpleTestCase):
         adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
         rows = {
             ("UF", "GO"): [
-                {"sicro_code": "M0104", "month": "2023-05-01", "price": "3000.0000"},
-                {"sicro_code": "M0104", "month": "2023-06-01", "price": "3100.0000"},
-                {"sicro_code": "M9999", "month": "2023-06-01", "price": None},
+                {"product": 1, "month": "2023-05-01", "price": "3000.0000"},
+                {"product": 1, "month": "2023-06-01", "price": "3100.0000"},
+                {"product": 99, "month": "2023-06-01", "price": None},
             ],
             ("RG", "CO"): [
-                {"sicro_code": "M0104", "month": "2023-07-01", "price": "9.0000"},
-                {"sicro_code": "M1946", "month": "2023-07-01", "price": "2500.0000"},
+                {"product": 1, "month": "2023-07-01", "price": "9.0000"},
+                {"product": 2, "month": "2023-07-01", "price": "2500.0000"},
             ],
         }
         with patch.object(PricebookAsphaltAdapter, "_rows",
                           side_effect=lambda path, params: rows[(params["scope"], params["locality"])]):
             prices = adapter.prices("go", date(2023, 7, 1))
-        self.assertEqual(prices["M0104"].price, D("3100.0000"))
+        self.assertEqual(prices[1].price, D("3100.0000"))
         self.assertEqual(prices["M0104"].locality, "GO")
-        self.assertEqual(prices["M1946"].locality, "região CO")
-        self.assertNotIn("M9999", prices)
+        self.assertEqual(prices[2].locality, "região CO")
+        self.assertNotIn(99, prices)
 
 
 
