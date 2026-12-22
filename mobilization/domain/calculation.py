@@ -134,10 +134,8 @@ def equipment_cost(item: EquipmentInput, route: Route) -> EquipmentCost:
         transporter_hours = (2 * one_way + route.loading_hours).quantize(HOURS, ROUND_HALF_UP)
         equipment_hours = (one_way + route.loading_hours).quantize(HOURS, ROUND_HALF_UP)
         if item.transporter_price is None:
-            return EquipmentCost(transporter_hours, equipment_hours, None, None, None, None, "CHP do transportador")
-        if item.unproductive_price is None:
-            return EquipmentCost(transporter_hours, equipment_hours, None, None, None, None, "CHI do equipamento")
-        trip = transporter_hours * item.transporter_price + equipment_hours * item.unproductive_price
+            return EquipmentCost(transporter_hours, equipment_hours, None, None, None, None, "CHP do transportador")        
+        trip = transporter_hours * item.transporter_price
 
     trip = trip.quantize(CENTS, ROUND_HALF_UP)
     mobilization = (trip * item.quantity).quantize(CENTS, ROUND_HALF_UP)
