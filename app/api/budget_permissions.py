@@ -67,3 +67,10 @@ class HasBudgetBDIScope(_MethodScope):
         "POST": "budgets:budgets:update",
         "DELETE": "budgets:budgets:update",
     }
+
+
+class HasBudgetCanteiroScope(_MethodScope):
+    method_scopes = {
+        "GET": "budgets:budgets:read",
+        "PUT": "budgets:budgets:update",
+    }

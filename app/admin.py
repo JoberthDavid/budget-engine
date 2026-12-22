@@ -7,6 +7,8 @@ from app.models import (
     BudgetService,
     BudgetComposition,
     CompositionInputsCache,
+    Canteiro,
+    CanteiroInstallation,
 )
 
 
@@ -108,3 +110,20 @@ class CompositionInputsCacheAdmin(admin.ModelAdmin):
     list_filter = ("source_file_uf", "monetary_base_date", "methodology", "type_system")
     search_fields = ("composition_id",)
     readonly_fields = ("payload", "calculated_at")
+
+
+@admin.register(Canteiro)
+class CanteiroAdmin(admin.ModelAdmin):
+    list_display = ("id", "budget", "nature", "manual_segment_length_km", "feat", "k2")
+    list_filter = ("nature",)
+    search_fields = ("budget__project__name",)
+
+
+@admin.register(CanteiroInstallation)
+class CanteiroInstallationAdmin(admin.ModelAdmin):
+    list_display = ("id", "canteiro", "installation_code", "container_code", "quantity")
+    list_filter = ("container_code",)
+    readonly_fields = (
+        "catalog_installation_id", "installation_code", "installation_name",
+        "container_code", "container_description", "unit_area_m2",
+    )

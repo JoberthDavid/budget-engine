@@ -101,6 +101,51 @@ paths:
                 $ref: '#/components/schemas/BDIResult'
         '400':
           description: Parcelas inválidas ou que não formam um BDI (denominador <= 0).
+  /budgets/{budget_id}/canteiro:
+    get:
+      summary: Consulta enquadramento e quantitativos do canteiro
+      operationId: getBudgetCanteiro
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Dados físicos, instalações previstas e áreas calculadas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetCanteiro'
+        '404':
+          description: Orçamento não encontrado.
+    put:
+      summary: Grava quantitativos do canteiro
+      operationId: updateBudgetCanteiro
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installations]
+              properties:
+                manual_segment_length_km:
+                  type: string
+                  nullable: true
+                  description: Fallback quando os domínios SNV não informam extensão.
+                installations:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/BudgetCanteiroInstallationInput'
+      responses:
+        '200':
+          description: Quantitativos atualizados e áreas recalculadas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetCanteiro'
+        '409':
+          description: Orçamento finalizado não pode ser alterado.
   /budgets/calculate:
     post:
       summary: Calcula oficialmente um orçamento
@@ -1248,6 +1293,52 @@ paths:
         '409': {description: Orçamento finalizado.}
 components:
   schemas:
+    BudgetCanteiro:
+      type: object
+      required: [id, budget_id, nature, segment_length_km, cp, duration_months, covered_land_ratio, feat, k2, covered_area_m2, land_area_m2, installations]
+      properties:
+        id: {type: integer}
+        budget_id: {type: integer}
+        nature: {type: string, enum: [ROAD_MAINTENANCE]}
+        segment_length_km: {type: string, nullable: true}
+        manual_segment_length_km: {type: string, nullable: true}
+        cp: {type: string, nullable: true, description: Extensão do segmento em km dividida por 100 km; sem limite em 1.}
+        duration_months: {type: integer, nullable: true, description: Prazo lido do cronograma do orçamento.}
+        covered_land_ratio: {type: string, description: 0.5000 para conservação rodoviária.}
+        feat: {type: string, description: 0.0300 para conservação rodoviária.}
+        k2: {type: string, description: 1.1100 para conservação rodoviária.}
+        covered_area_m2: {type: string}
+        land_area_m2: {type: string}
+        installations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BudgetCanteiroInstallation'
+    BudgetCanteiroInstallation:
+      type: object
+      properties:
+        id: {type: integer}
+        catalog_installation_id: {type: integer}
+        installation_code: {type: string}
+        installation_name: {type: string}
+        container_code: {type: string}
+        container_description: {type: string}
+        unit_area_m2: {type: string}
+        quantity: {type: integer}
+        total_area_m2: {type: string}
+        position: {type: integer}
+    BudgetCanteiroInstallationInput:
+      type: object
+      required: [catalog_installation_id, installation_code, installation_name, container_code, container_description, unit_area_m2, quantity, position]
+      properties:
+        catalog_installation_id: {type: integer}
+        installation_code: {type: string}
+        installation_name: {type: string}
+        container_code: {type: string}
+        container_description: {type: string}
+        unit_area_m2: {type: string}
+        quantity: {type: integer, minimum: 0}
+        position: {type: integer}
+
     BudgetInputValueInput:
       type: object
       required: [code, group, value]
