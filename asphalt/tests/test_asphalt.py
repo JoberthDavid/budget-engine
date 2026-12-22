@@ -508,7 +508,7 @@ class AsphaltSubstitutionTests(AsphaltBase):
              "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
-        self.asphalt.prices_table["GO"]["M0104"] = AnpPrice(month("2023-07"), D("3.32"), "GO")
+        self.asphalt.prices_table["GO"][1] = AnpPrice(month("2023-07"), D("3.32"), "GO")
         self.assertEqual(self.values()["M0104"]["value"], "4000.0000")
 
         # O valor não se altera à mão.
