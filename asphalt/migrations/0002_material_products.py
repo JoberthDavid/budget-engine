@@ -4,7 +4,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("asphalt", "0001_materiais_asfalticos"),
+        ("asphalt", "0007_remover_fornecimento_e_transporte"),
     ]
 
     operations = [
