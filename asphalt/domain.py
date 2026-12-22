@@ -39,6 +39,8 @@ class Material:
     code: str
     description: str
     unit: str
+    anp_product_id: int | None = None
+    anp_product_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,8 +51,8 @@ class OriginRecord:
     name: str
     municipality: str
     uf: str
-    # Códigos SICRO que a origem fornece; vazio = todos.
-    material_codes: tuple[str, ...]
+    # Ids de produto ANP fornecidos; vazio = todos.
+    product_ids: tuple[int, ...]
     active: bool
     kind: str = ""
     latitude: Decimal | None = None
@@ -63,15 +65,15 @@ class Origin:
     name: str
     municipality: str
     uf: str
-    # Códigos SICRO que a origem fornece; vazio = todos.
-    material_codes: tuple[str, ...]
+    # Ids de produto ANP fornecidos; vazio = todos.
+    product_ids: tuple[int, ...]
     km: dict[str, Decimal]
     kind: str = ""
     latitude: Decimal | None = None
     longitude: Decimal | None = None
 
-    def supplies(self, code: str) -> bool:
-        return not self.material_codes or code in self.material_codes
+    def supplies(self, product_id: int | None) -> bool:
+        return product_id is not None and (not self.product_ids or product_id in self.product_ids)
 
 
 @dataclass(frozen=True)
@@ -156,6 +158,9 @@ def origin_result(
     """adjustment: (fator do reajuste do mês da ANP até a data-base, erro)."""
     result = OriginResult(origin=origin, icms=icms)
 
+    if material.anp_product_id is None:
+        result.error = "Vincule este material SICRO a um produto da ANP."
+        return result
     if anp is None:
         result.error = f"A ANP não tem preço do material em {origin.uf} até {target:%m/%Y}."
         return result
