@@ -195,6 +195,9 @@ class AsphaltBase(QuotationAPITestBase):
         patcher = patch("app.api.abc_views.get_composition_inputs", return_value=FakeCompositionInputs())
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch("app.api.abc_views.get_composition_inputs_cache", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         AsphaltBudgetConfig.objects.create(
             budget=self.budget,
             material_products={
