@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
@@ -16,6 +17,7 @@ from asphalt.domain import (
     adopt,
     origin_result,
 )
+from app.models import BudgetComposition, BudgetService
 from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from bdi.models import BDI, BDIMethod, BDIQuota, BudgetBDI
 from quotations.domain.delivery import MaterialTransport, TransportOption
@@ -177,6 +179,22 @@ class AsphaltBase(QuotationAPITestBase):
         self.link = BudgetBDI.objects.create(budget=self.budget, bdi=bdi)
 
         self.refinery, self.distributor = REFINERY, DISTRIBUTOR
+        service = BudgetService.objects.create(
+            budget=self.budget, code="S1", description="Fornecimento de asfalto", unit="t", quantity=D("1")
+        )
+        BudgetComposition.objects.create(
+            budget=self.budget, service=service, composition_id="C-MA", unit="t",
+            reference_base_date=date(2023, 7, 1), factor=D("1")
+        )
+        class FakeCompositionInputs:
+            def value_inputs(self, **kwargs):
+                return SimpleNamespace(inputs=[
+                    SimpleNamespace(group="MA", code="M0104", description=CAP.description, unit="t"),
+                    SimpleNamespace(group="MA", code="M1946", description=EMULSION.description, unit="t"),
+                ])
+        patcher = patch("asphalt.application.get_composition_inputs", return_value=FakeCompositionInputs())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         AsphaltBudgetConfig.objects.create(
             budget=self.budget,
             material_products={
