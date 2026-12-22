@@ -451,7 +451,7 @@ class AdapterTests(SimpleTestCase):
                           side_effect=lambda path, params: rows[(params["scope"], params["locality"])]):
             prices = adapter.prices("go", date(2023, 7, 1))
         self.assertEqual(prices[1].price, D("3100.0000"))
-        self.assertEqual(prices["M0104"].locality, "GO")
+        self.assertEqual(prices[1].locality, "GO")
         self.assertEqual(prices[2].locality, "região CO")
         self.assertNotIn(99, prices)
 
