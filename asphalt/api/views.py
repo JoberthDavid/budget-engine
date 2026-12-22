@@ -111,6 +111,11 @@ class ConfigSerializer(serializers.Serializer):
         return attrs
 
 
+class ProductMappingSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField(min_value=1, allow_null=True)
+    product_name = serializers.CharField(max_length=200, required=False, allow_blank=True)
+
+
 class RouteSerializer(serializers.Serializer):
     origin_id = serializers.IntegerField(min_value=1)
     km_ln = serializers.DecimalField(**KM)
@@ -149,7 +154,7 @@ def _origin(origin, destination=None, factor=Decimal("1.30")) -> dict:
         "suggested_km": _text(suggested),
         "municipality": origin.municipality,
         "uf": origin.uf,
-        "material_codes": list(origin.material_codes),
+        "product_ids": list(origin.product_ids),
         **{f"km_{via.lower()}": _text(origin.km.get(via) or Decimal(0)) for via in VIAS},
         "total_km": _text(sum((origin.km.get(via) or Decimal(0)) for via in VIAS)),
     }
@@ -263,6 +268,7 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
             "destination_latitude": _text(report.config.destination_latitude),
             "destination_longitude": _text(report.config.destination_longitude),
             "route_factor": _text(report.config.route_factor),
+            "material_products": report.config.material_products,
             **{f"transport_{via.lower()}": getattr(report.config, f"transport_{via.lower()}") for via in VIAS},
         },
         # Transporte escolhido no orçamento, por via, com a descrição do SICRO.
@@ -291,6 +297,8 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
                 "code": material.material.code,
                 "description": material.material.description,
                 "unit": material.material.unit,
+                "anp_product_id": material.material.anp_product_id,
+                "anp_product_name": material.material.anp_product_name,
                 "adopted_origin_id": material.adopted.origin.id if material.adopted else None,
                 "adopted_price": _text(material.adopted.delivered_price) if material.adopted else None,
                 **_composition(material, substitutions.get(material.material.code)),
@@ -316,6 +324,20 @@ def _finalized(budget: Budget) -> Response | None:
     if budget.status == Budget.Status.FINALIZED:
         return Response({"detail": FINALIZED_DETAIL}, status=status.HTTP_409_CONFLICT)
     return None
+
+
+@api_view(["GET"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetAsphaltScope])
+def budget_asphalt_products(request, budget_id: int):
+    get_object_or_404(Budget, pk=budget_id)
+    search = (request.query_params.get("search") or "").strip()
+    if len(search) < 2:
+        return Response([])
+    try:
+        return Response(application.get_asphalt_prices().products(search))
+    except PricebookError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
 
 
 @api_view(["GET", "PATCH"])
@@ -353,6 +375,17 @@ def budget_asphalt_materials(request, budget_id: int):
         name = f"transport_{via.lower()}"
         if name in data:
             setattr(config, name, data[name])
+    if "material_products" in data:
+        mappings = dict(config.material_products or {})
+        for code, mapping in data["material_products"].items():
+            if mapping["product_id"] is None:
+                mappings.pop(code, None)
+            else:
+                mappings[code] = {
+                    "product_id": mapping["product_id"],
+                    "product_name": mapping.get("product_name", ""),
+                }
+        config.material_products = mappings
     config.save()
     return _response(budget)
 

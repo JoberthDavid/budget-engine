@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
@@ -16,6 +17,7 @@ from asphalt.domain import (
     adopt,
     origin_result,
 )
+from app.models import BudgetComposition, BudgetService
 from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from bdi.models import BDI, BDIMethod, BDIQuota, BudgetBDI
 from quotations.domain.delivery import MaterialTransport, TransportOption
@@ -23,8 +25,8 @@ from quotations.domain.sicro import PricebookError
 from quotations.test_api import QuotationAPITestBase, month
 
 D = Decimal
-CAP = Material("M0104", "Cimento asfáltico CAP 50/70", "t")
-EMULSION = Material("M1946", "Emulsão asfáltica RR-1C", "t")
+CAP = Material("M0104", "Cimento asfáltico CAP 50/70", "t", 1, "Cimento asfáltico CAP 50/70")
+EMULSION = Material("M1946", "Emulsão asfáltica RR-1C", "t", 2, "Emulsão asfáltica RR-1C")
 TRANSPORTS = {
     "RP": Transport("RP", "5914359", "Transporte em revestimento primário"),
     "PV": Transport("PV", "5914374", "Transporte em rodovia pavimentada"),
@@ -105,12 +107,12 @@ class AsphaltDomainTests(SimpleTestCase):
         self.assertEqual([far.adopted, near.adopted, without_km.adopted], [False, True, False])
 
     def test_origem_fornece_so_os_materiais_listados(self):
-        self.assertTrue(origin(codes=()).supplies("M0104"))
-        self.assertFalse(origin(codes=("M1946",)).supplies("M0104"))
+        self.assertTrue(origin(codes=()).supplies(1))
+        self.assertFalse(origin(codes=(2,)).supplies(1))
 
 
 REFINERY = OriginRecord(1, "REGAP", "Betim", "MG", (), True)
-DISTRIBUTOR = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M0104", "M1946"), True)
+DISTRIBUTOR = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", (1, 2), True)
 INACTIVE = OriginRecord(3, "Inativa", "Paulínia", "SP", (), False)
 
 
@@ -120,10 +122,10 @@ class FakeAsphalt:
         self.materials_table = [CAP, EMULSION]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
         self.prices_table = {
-            "MG": {"M0104": AnpPrice(month("2023-05"), D("3000"), "MG")},
+            "MG": {1: AnpPrice(month("2023-05"), D("3"), "MG")},
             "GO": {
-                "M0104": AnpPrice(month("2023-07"), D("3200"), "GO"),
-                "M1946": AnpPrice(month("2023-07"), D("2500"), "GO"),
+                1: AnpPrice(month("2023-07"), D("3.2"), "GO"),
+                2: AnpPrice(month("2023-07"), D("2.5"), "GO"),
             },
         }
         self.error = None
@@ -177,6 +179,32 @@ class AsphaltBase(QuotationAPITestBase):
         self.link = BudgetBDI.objects.create(budget=self.budget, bdi=bdi)
 
         self.refinery, self.distributor = REFINERY, DISTRIBUTOR
+        service = BudgetService.objects.create(
+            budget=self.budget, code="S1", description="Fornecimento de asfalto", unit="t", quantity=D("1")
+        )
+        BudgetComposition.objects.create(
+            budget=self.budget, service=service, composition_id="C-MA", unit="t",
+            reference_base_date=date(2023, 7, 1), factor=D("1")
+        )
+        class FakeCompositionInputs:
+            def value_inputs(self, **kwargs):
+                return SimpleNamespace(inputs=[
+                    SimpleNamespace(group="MA", code="M0104", description=CAP.description, unit="t"),
+                    SimpleNamespace(group="MA", code="M1946", description=EMULSION.description, unit="t"),
+                ])
+        patcher = patch("app.api.abc_views.get_composition_inputs", return_value=FakeCompositionInputs())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch("app.api.abc_views.get_composition_inputs_cache", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        AsphaltBudgetConfig.objects.create(
+            budget=self.budget,
+            material_products={
+                "M0104": {"product_id": 1, "product_name": "Cimento asfáltico CAP 50/70"},
+                "M1946": {"product_id": 2, "product_name": "Emulsão asfáltica RR-1C"},
+            },
+        )
 
     def url(self, suffix=""):
         return f"/budgets/{self.budget.pk}/asphalt-materials{suffix}"
@@ -276,7 +304,7 @@ class AsphaltAPITests(AsphaltBase):
         self.assertTrue(any("5999999" in message for message in body["messages"]))
 
     def test_origem_restrita_aos_materiais_listados(self):
-        self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M1946",), True)
+        self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", (2,), True)
         body = self.configure()
         cap = body["materials"][0]
         self.assertEqual([item["origin_id"] for item in cap["origins"]], [self.refinery.id])
@@ -395,9 +423,9 @@ class AdapterTests(SimpleTestCase):
 
         adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
         rows = [{"id": 5, "name": "REGAP", "municipality": "Betim", "uf": "mg",
-                 "material_codes": ["m0104"], "active": False, "notes": ""}]
+                 "product_ids": [1], "active": False, "notes": ""}]
         with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows) as reader:
-            self.assertEqual(adapter.origins(), [OriginRecord(5, "REGAP", "Betim", "MG", ("M0104",), False)])
+            self.assertEqual(adapter.origins(), [OriginRecord(5, "REGAP", "Betim", "MG", (1,), False)])
         self.assertEqual(reader.call_args.args[0], ORIGINS_PATH)
 
         rows[0].update(kind="refinaria", latitude="-19.977100", longitude="-44.095700")
@@ -413,22 +441,22 @@ class AdapterTests(SimpleTestCase):
         adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
         rows = {
             ("UF", "GO"): [
-                {"sicro_code": "M0104", "month": "2023-05-01", "price": "3000.0000"},
-                {"sicro_code": "M0104", "month": "2023-06-01", "price": "3100.0000"},
-                {"sicro_code": "M9999", "month": "2023-06-01", "price": None},
+                {"product": 1, "month": "2023-05-01", "price": "3000.0000"},
+                {"product": 1, "month": "2023-06-01", "price": "3100.0000"},
+                {"product": 99, "month": "2023-06-01", "price": None},
             ],
             ("RG", "CO"): [
-                {"sicro_code": "M0104", "month": "2023-07-01", "price": "9.0000"},
-                {"sicro_code": "M1946", "month": "2023-07-01", "price": "2500.0000"},
+                {"product": 1, "month": "2023-07-01", "price": "9.0000"},
+                {"product": 2, "month": "2023-07-01", "price": "2500.0000"},
             ],
         }
         with patch.object(PricebookAsphaltAdapter, "_rows",
                           side_effect=lambda path, params: rows[(params["scope"], params["locality"])]):
             prices = adapter.prices("go", date(2023, 7, 1))
-        self.assertEqual(prices["M0104"].price, D("3100.0000"))
-        self.assertEqual(prices["M0104"].locality, "GO")
-        self.assertEqual(prices["M1946"].locality, "região CO")
-        self.assertNotIn("M9999", prices)
+        self.assertEqual(prices[1].price, D("3100.0000"))
+        self.assertEqual(prices[1].locality, "GO")
+        self.assertEqual(prices[2].locality, "região CO")
+        self.assertNotIn(99, prices)
 
 
 
@@ -480,7 +508,7 @@ class AsphaltSubstitutionTests(AsphaltBase):
              "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
-        self.asphalt.prices_table["GO"]["M0104"] = AnpPrice(month("2023-07"), D("3320"), "GO")
+        self.asphalt.prices_table["GO"][1] = AnpPrice(month("2023-07"), D("3.32"), "GO")
         self.assertEqual(self.values()["M0104"]["value"], "4000.0000")
 
         # O valor não se altera à mão.

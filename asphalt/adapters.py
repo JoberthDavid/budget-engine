@@ -10,13 +10,13 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from asphalt.domain import AnpPrice, Material, OriginRecord
+from asphalt.domain import AnpPrice, OriginRecord
 from quotations.adapters.pricebook_prices import _CONTRACT_ERRORS, _PricebookReader
 from quotations.domain.sicro import PricebookError
 
 PREFIX = "/api/integrations/pricebook-engine"
-MATERIALS_PATH = f"{PREFIX}/buscar-materiais-asfalticos-sicro/"
-PRICES_PATH = f"{PREFIX}/buscar-precos-asfalticos-sicro/"
+PRODUCTS_PATH = f"{PREFIX}/buscar-produtos-anp-asfalticos/"
+PRICES_PATH = f"{PREFIX}/buscar-precos-asfalticos/"
 ICMS_PATH = f"{PREFIX}/buscar-aliquotas-icms/"
 ORIGINS_PATH = f"{PREFIX}/buscar-origens-asfalticas/"
 
@@ -50,7 +50,7 @@ class PricebookAsphaltAdapter(_PricebookReader):
                     name=row["name"],
                     municipality=row.get("municipality") or "",
                     uf=str(row["uf"]).upper(),
-                    material_codes=tuple(str(code).upper() for code in row.get("material_codes") or []),
+                    product_ids=tuple(int(product_id) for product_id in row.get("product_ids") or []),
                     active=bool(row.get("active", True)),
                     kind=row.get("kind") or "",
                     latitude=_decimal_or_none(row.get("latitude")),
@@ -61,20 +61,13 @@ class PricebookAsphaltAdapter(_PricebookReader):
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das origens de materiais asfálticos fora do contrato do pricebook-engine.") from exc
 
-    def materials(self) -> list[Material]:
-        rows = self._rows(MATERIALS_PATH, {"limit": "500"})
+    def products(self, search: str) -> list[dict]:
+        """Produtos ANP encontrados pela descrição, usados para vínculo por orçamento."""
+        rows = self._rows(PRODUCTS_PATH, {"name__icontains": search, "limit": "100"})
         try:
-            found = {
-                str(row["sicro_code"]): Material(
-                    code=str(row["sicro_code"]),
-                    description=row.get("sicro_description") or "",
-                    unit=row.get("sicro_unit") or "",
-                )
-                for row in rows
-            }
+            return [{"id": int(row["id"]), "name": str(row["name"])} for row in rows]
         except _CONTRACT_ERRORS as exc:
-            raise PricebookError("Resposta dos materiais asfálticos fora do contrato do pricebook-engine.") from exc
-        return sorted(found.values(), key=lambda item: item.code)
+            raise PricebookError("Resposta dos produtos ANP fora do contrato do pricebook-engine.") from exc
 
     def icms(self) -> dict[str, Decimal | None]:
         rows = self._rows(ICMS_PATH, {})
@@ -86,7 +79,7 @@ class PricebookAsphaltAdapter(_PricebookReader):
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das alíquotas de ICMS fora do contrato do pricebook-engine.") from exc
 
-    def _latest(self, scope: str, locality: str, target: date) -> dict[str, AnpPrice]:
+    def _latest(self, scope: str, locality: str, target: date) -> dict[int, AnpPrice]:
         rows = self._rows(
             PRICES_PATH,
             {
@@ -97,7 +90,7 @@ class PricebookAsphaltAdapter(_PricebookReader):
                 "limit": "1000",
             },
         )
-        found: dict[str, AnpPrice] = {}
+        found: dict[int, AnpPrice] = {}
         try:
             for row in rows:
                 if row.get("price") in (None, ""):
@@ -107,22 +100,22 @@ class PricebookAsphaltAdapter(_PricebookReader):
                     price=Decimal(str(row["price"])),
                     locality=f"{locality}" if scope == "UF" else f"região {locality}",
                 )
-                code = str(row["sicro_code"])
-                if code not in found or price.month > found[code].month:
-                    found[code] = price
+                product_id = int(row["product"])
+                if product_id not in found or price.month > found[product_id].month:
+                    found[product_id] = price
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta dos preços da ANP fora do contrato do pricebook-engine.") from exc
         return found
 
-    def prices(self, uf: str, target: date) -> dict[str, AnpPrice]:
-        """Último preço de cada material até o mês da data-base: na UF, ou
+    def prices(self, uf: str, target: date) -> dict[int, AnpPrice]:
+        """Último preço de cada produto até o mês da data-base: na UF, ou
         na região da UF quando a ANP não publica a UF."""
         uf = uf.upper()
         found = self._latest("UF", uf, target)
         region = REGION_OF.get(uf)
         if region:
-            for code, price in self._latest("RG", region, target).items():
-                found.setdefault(code, price)
+            for product_id, price in self._latest("RG", region, target).items():
+                found.setdefault(product_id, price)
         return found
 
 
