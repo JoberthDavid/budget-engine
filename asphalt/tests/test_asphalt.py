@@ -192,7 +192,7 @@ class AsphaltBase(QuotationAPITestBase):
                     SimpleNamespace(group="MA", code="M0104", description=CAP.description, unit="t"),
                     SimpleNamespace(group="MA", code="M1946", description=EMULSION.description, unit="t"),
                 ])
-        patcher = patch("asphalt.application.get_composition_inputs", return_value=FakeCompositionInputs())
+        patcher = patch("app.api.abc_views.get_composition_inputs", return_value=FakeCompositionInputs())
         patcher.start()
         self.addCleanup(patcher.stop)
         AsphaltBudgetConfig.objects.create(
