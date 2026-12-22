@@ -17,7 +17,12 @@ from app.api.budget_views import (
 from app.api.schedule_views import budget_schedule
 from app.api.views import calculate_budget, health
 from app.api.comment_views import budget_comment_detail, budget_comments
-from asphalt.api.views import budget_asphalt_compositions, budget_asphalt_materials, budget_asphalt_routes
+from asphalt.api.views import (
+    budget_asphalt_compositions,
+    budget_asphalt_materials,
+    budget_asphalt_products,
+    budget_asphalt_routes,
+)
 from bdi.api.views import (
     calculate_bdi_view,
     get_bdi,
