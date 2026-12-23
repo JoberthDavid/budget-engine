@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Callable
 
+from django.db.models import Q
+
 from app.models import Budget
 
 # Ordem das abas. "summary" e "spreadsheet" saem sempre.
@@ -24,6 +26,7 @@ SECTIONS = (
     "bdi",
     "abc_services",
     "abc_inputs",
+    "inputs",
     "schedule",
     "mobilization",
     "asphalt",
@@ -38,6 +41,7 @@ SECTION_LABELS = {
     "bdi": "BDI",
     "abc_services": "Curva ABC das composições",
     "abc_inputs": "Curva ABC dos insumos",
+    "inputs": "Custo dos insumos (mão de obra, materiais e equipamentos)",
     "schedule": "Cronograma físico-financeiro",
     "mobilization": "Mobilização e desmobilização",
     "asphalt": "Materiais asfálticos",
@@ -353,6 +357,42 @@ def _abc_inputs(budget: Budget, request) -> dict:
     return _decimals_as_strings(_inputs_data(result, GROUPS))
 
 
+def _input_origins(budget: Budget, codes: set[str]) -> dict[str, dict]:
+    """Origem do valor de cada insumo no orçamento; o que não está aqui é do SICRO.
+
+    Ordem de precedência igual à do cálculo: substituição (cotação ou ANP),
+    valor do orçamento (informado ou cotação) e item próprio.
+    """
+    from input_values.models import BudgetInputSubstitution, BudgetInputValue
+    from own_items.models import OwnItem
+
+    origins: dict[str, dict] = {}
+    own = OwnItem.objects.filter(code__in=codes).exclude(kind=OwnItem.Kind.COMPOSITION)
+    for code in own.values_list("code", flat=True):
+        origins[code] = {"origin": "Próprio", "published": ""}
+    for value in budget.input_values.filter(code__in=codes).exclude(source=BudgetInputValue.Source.FINALIZATION):
+        origins[value.code] = {"origin": value.get_source_display(), "published": ""}
+    # A linha do insumo pode vir com o código do substituto ou com o do SICRO.
+    for item in budget.input_substitutions.filter(Q(code__in=codes) | Q(sicro_code__in=codes)):
+        asphalt = item.source == BudgetInputSubstitution.Source.ASPHALT
+        origin = {
+            "origin": "ANP" if asphalt else "Cotação",
+            "published": item.quoted_at.strftime("%m-%Y") if item.quoted_at else "",
+        }
+        for code in (item.code, item.sicro_code):
+            if code in codes:
+                origins[code] = origin
+    return origins
+
+
+def _inputs(budget: Budget, request, curve: dict | None) -> dict:
+    """Custo de cada insumo das composições do orçamento (mão de obra,
+    materiais e equipamentos), com a origem do valor."""
+    curve = curve or _abc_inputs(budget, request)
+    codes = {item["code"] for group in curve.get("groups") or [] for item in group.get("items") or []}
+    return {"groups": curve.get("groups") or [], "origins": _input_origins(budget, codes)}
+
+
 def _schedule(budget: Budget) -> dict:
     from app.api.schedule_views import _schedule_response
 
@@ -418,6 +458,7 @@ def collect(budget: Budget, sections: list[str], *, progress: Progress | None = 
         "bdi": lambda: _bdi(budget),
         "abc_services": lambda: _abc_services(budget, data.calculation, request),
         "abc_inputs": lambda: _abc_inputs(budget, request),
+        "inputs": lambda: _inputs(budget, request, data.screens.get("abc_inputs")),
         "schedule": lambda: _schedule(budget),
         "mobilization": lambda: _mobilization(budget),
         "asphalt": lambda: _asphalt(budget),

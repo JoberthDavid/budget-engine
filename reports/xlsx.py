@@ -762,6 +762,67 @@ def _abc_inputs(sheet: Sheet, data: ReportData) -> None:
     sheet.widths([8, 14, 55, 9, 16, 16, 18, 14, 14, 8])
 
 
+# Grupos de insumo do SICRO (como nas planilhas do DNIT).
+INPUT_SHEETS = (
+    ("MO", "Mão de obra", "Custo da mão de obra", "30"),
+    ("MA", "Materiais", "Custo dos materiais", "40"),
+    ("EQ", "Equipamentos", "Custo dos equipamentos", "20"),
+)
+
+
+def _input_sheets(workbook: Workbook, data: ReportData) -> None:
+    """Uma aba por grupo de insumo, no padrão do DNIT: item, grupo, origem,
+    estado, publicação, código, descrição, unidade e custo."""
+    screen = data.screens.get("inputs") or {}
+    groups = {group.get("group"): group for group in screen.get("groups") or []}
+    origins = screen.get("origins") or {}
+    budget = data.budget
+    regime = budget.get_type_system_display().lower() if budget.type_system != "NA" else ""
+    for group_code, sheet_title, title, sicro_group in INPUT_SHEETS:
+        sheet = Sheet(workbook, sheet_title)
+        sheet.title(title, "Insumos de todas as composições do orçamento, com a origem do valor")
+        if _error(sheet, data, "inputs"):
+            continue
+        items = sorted((groups.get(group_code) or {}).get("items") or [], key=lambda item: str(item.get("code")))
+        if group_code == "EQ":
+            prices = [Col(f"Custo produtivo {regime} (R$/h)".replace("  ", " "), "qty"),
+                      Col(f"Custo improdutivo {regime} (R$/h)".replace("  ", " "), "qty")]
+        elif group_code == "MO":
+            prices = [Col(f"Custo produtivo {regime} (R$)".replace("  ", " "), "qty")]
+        else:
+            prices = [Col("Preço unitário (R$)", "qty")]
+        columns = [Col("Item", "int"), Col("Grupo"), Col("Origem"), Col("Estado"), Col("Publicação"), Col("Código"),
+                   Col("Descrição"), Col("Unidade"), *prices]
+        rows = []
+        for position, item in enumerate(items, start=1):
+            origin = origins.get(item.get("code"))
+            sicro = origin is None
+            if group_code == "EQ":
+                values = [item.get("productive_price"), item.get("unproductive_price")]
+            else:
+                values = [item.get("unit_price")]
+            rows.append([
+                position, sicro_group if sicro else "", "SICRO" if sicro else origin["origin"],
+                budget.source_file_uf.upper() if sicro else "",
+                f"{budget.monetary_base_date:%m-%Y}" if sicro else origin.get("published", ""),
+                item.get("code"), item.get("description"), item.get("unit"), *values,
+            ])
+        if not rows:
+            sheet.note("Nenhum insumo deste grupo nas composições do orçamento.")
+        else:
+            header = sheet.table(columns, rows)
+            sheet.repeat_header(header, 0)
+            for row in range(header + 1, header + 1 + len(rows)):
+                for column in (1, 2, 3, 4, 5, 6, 8):
+                    sheet.ws.cell(row, column).alignment = Alignment(horizontal="center", vertical="top")
+        note = sheet.ws.cell(sheet.row, 7, "Origem: SICRO (UF e data-base do orçamento), Próprio (item próprio), "
+                             "Informado ou Cotação (valor do orçamento) e ANP (material asfáltico).")
+        note.font = MUTED
+        note.alignment = Alignment(wrap_text=True, vertical="top")
+        sheet.row += 1
+        sheet.widths([7, 8, 11, 8, 12, 12, 70, 9, *([20] * len(prices))])
+
+
 def _schedule(sheet: Sheet, data: ReportData) -> None:
     sheet.title("Cronograma físico-financeiro")
     if _error(sheet, data, "schedule"):
@@ -1064,6 +1125,8 @@ def build(data: ReportData) -> bytes:
         if name in SHEETS:
             title, writer = SHEETS[name]
             writer(Sheet(workbook, title), data)
+        elif name == "inputs":
+            _input_sheets(workbook, data)
     if compositions is not None:
         _compositions(compositions, analytic, data)
     _spreadsheet(spreadsheet, data)

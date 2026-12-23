@@ -1,5 +1,5 @@
 import base64
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
@@ -11,6 +11,7 @@ from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
 from app.application.calculate_budget import CalculateBudget
+from input_values.models import BudgetInputSubstitution
 from app.models import Budget, BudgetComposition, BudgetService, BudgetServiceGroup, Project
 from app.ports.composition_calculator import CalculatedComposition
 from bdi.models import BDI, BDIMethod, BudgetBDI
@@ -272,6 +273,35 @@ class ReportAPITests(ReportBase):
         self.assertEqual(book["Orçamento"].print_title_rows, f"${header}:${header}")
         # Uma composição por página nas Analíticas.
         self.assertEqual(len(book["Analíticas"].row_breaks.brk), 5)
+
+    def test_abas_de_custo_dos_insumos(self):
+        curve = {"groups": [
+            {"group": "MO", "items": [{"code": "P9824", "description": "Servente", "unit": "h", "unit_price": "20.3836"}]},
+            {"group": "MA", "items": [
+                {"code": "M1943", "description": "CAP 50/70", "unit": "t", "unit_price": "4184.67"},
+                {"code": "M0424", "description": "Cimento", "unit": "kg", "unit_price": "0.5966"},
+            ]},
+            {"group": "EQ", "items": [{"code": "E9519", "description": "Betoneira", "unit": "h",
+                                       "productive_price": "48.8494", "unproductive_price": "29.7939"}]},
+        ]}
+        BudgetInputSubstitution.objects.create(
+            budget=self.budget, group="MA", source="QUOTATION", sicro_code="M0400", code="M0424",
+            description="Cimento", value=Decimal("0.5966"), quoted_at=date(2023, 6, 1),
+        )
+        with patch("reports.collect._abc_inputs", return_value=curve):
+            report = self.generate(["inputs"])
+        self.assertEqual(report["status"], "DONE", report["messages"])
+        book = self.workbook(report["id"])
+        self.assertEqual(book.sheetnames[2:], ["Mão de obra", "Materiais", "Equipamentos"])
+        rows = [row for row in book["Materiais"].iter_rows(values_only=True) if isinstance(row[0], int)]
+        # Ordem por código; SICRO com UF e data-base do orçamento; cotação com a data da cotação.
+        self.assertEqual(rows[0][:8], (1, None, "Cotação", None, "06-2023", "M0424", "Cimento", "kg"))
+        self.assertEqual(rows[1][:6], (2, "40", "SICRO", "DF", "07-2023", "M1943"))
+        equipment = [row for row in book["Equipamentos"].iter_rows(values_only=True)]
+        header = next(row for row in equipment if row[0] == "Item")
+        self.assertEqual(header[8:10], ("Custo produtivo onerado (R$/h)", "Custo improdutivo onerado (R$/h)"))
+        line = next(row for row in equipment if row[0] == 1)
+        self.assertEqual((line[1], Decimal(str(line[9]))), ("20", Decimal("29.7939")))
 
     def test_secao_que_falha_nao_derruba_o_relatorio(self):
         with patch("reports.collect._mobilization", side_effect=RuntimeError("pricebook fora do ar")):
