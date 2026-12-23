@@ -1,4 +1,5 @@
 """Quantitativos físicos do canteiro, sem valores monetários."""
+import logging
 from decimal import Decimal
 
 from django.db import transaction
@@ -12,6 +13,8 @@ from app.models import Budget, Canteiro, CanteiroComposition, CanteiroInstallati
 from quotations.domain.sicro import PricebookError
 from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
+
+logger = logging.getLogger(__name__)
 
 FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
 
@@ -227,6 +230,12 @@ def budget_canteiro_composition(request, budget_id):
         result = create(budget, user_id=principal(request).user_id)
     except CanteiroCompositionError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception as exc:  # o motivo vai para a tela e o traceback para o log
+        logger.exception("Falha ao criar a composição do canteiro do orçamento %s", budget.pk)
+        return Response(
+            {"detail": f"Não foi possível criar a composição do canteiro ({type(exc).__name__}: {exc})."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
     payload = _payload(canteiro)
     payload["composition"].update({"created": result.created, "messages": result.messages})
     return Response(payload, status=status.HTTP_201_CREATED if result.created else status.HTTP_200_OK)
