@@ -9,20 +9,29 @@ from rest_framework.response import Response
 
 from app.api.budget_permissions import HasBudgetCanteiroScope
 from app.models import Budget, Canteiro, CanteiroInstallation
+from quotations.domain.sicro import PricebookError
 from security.authentication import ManifoldJWTAuthentication
 
 FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
 
 
+def get_canteiro_catalog():
+    """Porta do catálogo de instalações do pricebook (trocada nos testes)."""
+    from app.adapters.pricebook_canteiro import PricebookCanteiroCatalogAdapter
+
+    return PricebookCanteiroCatalogAdapter()
+
+
 class CanteiroInstallationInputSerializer(serializers.Serializer):
+    """Do cliente valem só o id do catálogo e a quantidade.
+
+    Código, nome, contêiner, área unitária e posição vêm do catálogo do
+    pricebook-engine na gravação; os campos enviados são aceitos (a tela
+    manda a linha inteira) e ignorados.
+    """
+
     catalog_installation_id = serializers.IntegerField(min_value=1)
-    installation_code = serializers.CharField(max_length=32)
-    installation_name = serializers.CharField(max_length=160)
-    container_code = serializers.CharField(max_length=32)
-    container_description = serializers.CharField(max_length=200)
-    unit_area_m2 = serializers.DecimalField(max_digits=9, decimal_places=3, min_value=Decimal("0.001"))
     quantity = serializers.IntegerField(min_value=0, max_value=32767)
-    position = serializers.IntegerField(min_value=0, max_value=32767)
 
 
 class CanteiroInputSerializer(serializers.Serializer):
@@ -78,6 +87,50 @@ def _payload(canteiro):
     }
 
 
+def _installation_rows(canteiro, catalog, items):
+    """Linhas a gravar, com os dados do catálogo; e os ids desconhecidos.
+
+    Instalação que saiu do catálogo (inativada no pricebook) mas já estava
+    gravada no canteiro mantém os dados gravados: só a quantidade muda.
+    Zerada, deixa de ser gravada. Id que nunca esteve no catálogo nem no
+    canteiro é recusado.
+    """
+    saved = {row.catalog_installation_id: row for row in canteiro.installations.all()}
+    rows, unknown = [], []
+    for item in items:
+        pk, quantity = item["catalog_installation_id"], item["quantity"]
+        reference = catalog.get(pk)
+        if reference is not None:
+            rows.append(CanteiroInstallation(
+                canteiro=canteiro,
+                catalog_installation_id=pk,
+                installation_code=reference.code,
+                installation_name=reference.name,
+                container_code=reference.container_code,
+                container_description=reference.container_description,
+                unit_area_m2=reference.unit_area_m2,
+                quantity=quantity,
+                position=reference.position,
+            ))
+        elif pk in saved:
+            if quantity:
+                old = saved[pk]
+                rows.append(CanteiroInstallation(
+                    canteiro=canteiro,
+                    catalog_installation_id=pk,
+                    installation_code=old.installation_code,
+                    installation_name=old.installation_name,
+                    container_code=old.container_code,
+                    container_description=old.container_description,
+                    unit_area_m2=old.unit_area_m2,
+                    quantity=quantity,
+                    position=old.position,
+                ))
+        else:
+            unknown.append(pk)
+    return rows, unknown
+
+
 @api_view(["GET", "PUT"])
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasBudgetCanteiroScope])
@@ -101,13 +154,25 @@ def budget_canteiro(request, budget_id):
     ).exists()
     manual_length = None if domain_has_extent else data.get("manual_segment_length_km")
 
+    try:
+        catalog = get_canteiro_catalog().installations(canteiro.nature)
+    except PricebookError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+
+    rows, unknown = _installation_rows(canteiro, catalog, data["installations"])
+    if unknown:
+        return Response(
+            {"installations": [
+                "Instalação fora do catálogo de referência do canteiro: "
+                + ", ".join(str(pk) for pk in unknown) + "."
+            ]},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     with transaction.atomic():
         canteiro.manual_segment_length_km = manual_length
         canteiro.save()
         canteiro.installations.all().delete()
-        CanteiroInstallation.objects.bulk_create(
-            CanteiroInstallation(canteiro=canteiro, **row)
-            for row in data["installations"]
-        )
+        CanteiroInstallation.objects.bulk_create(rows)
 
     return Response(_payload(canteiro))
