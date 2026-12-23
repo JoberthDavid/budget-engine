@@ -30,6 +30,7 @@ from mobilization.compositions import _default_bdi_id, _plan_for
 from own_items import compositions as own_compositions
 from own_items import domain as own_domain
 from own_items.models import OwnItem, OwnItemPrice
+from quotations.domain.sicro import PricebookError
 from work_plans import application as plans
 from work_plans.models import WorkPlanService
 
@@ -105,6 +106,36 @@ def composition_rows(canteiro: Canteiro, cmcc_item: OwnItem) -> list[dict]:
         "proprietary_item": "",
     })
     return rows
+
+
+def get_sicro_prices():
+    """Porta dos preços SICRO dos contêineres (trocada nos testes)."""
+    from quotations.api.views import get_sicro_prices as default
+
+    return default()
+
+
+def price_warnings(budget: Budget, rows: list[dict]) -> list[str]:
+    """Contêineres sem preço no SICRO da UF e data-base do orçamento (e sem
+    valor de insumo informado): a composição não calcula sem eles."""
+    codes = [row["code"] for row in rows if not row["code"].startswith("P")]
+    informed = set(budget.input_values.filter(code__in=codes).values_list("code", flat=True))
+    codes = [code for code in codes if code not in informed]
+    if not codes:
+        return []
+    when = f"{budget.source_file_uf.upper()} {budget.monetary_base_date:%m/%Y}"
+    try:
+        found = get_sicro_prices().prices(
+            codes, uf=budget.source_file_uf.upper(), data_base=budget.monetary_base_date.isoformat()
+        )
+    except PricebookError as exc:
+        return [f"Não foi possível conferir os preços dos contêineres no SICRO ({exc})."]
+    missing = [row for row in rows if row["code"] in codes and row["code"] not in found]
+    return [
+        f"{row['code']} ({row['description']}) não tem preço no SICRO {when}: informe o valor em "
+        "Preços › Valores de insumo (grupo MA, unidade un) para a composição calcular."
+        for row in missing
+    ]
 
 
 def _new_item(budget: Budget, kind: str, description: str, unit: str, user_id) -> OwnItem:
@@ -190,7 +221,8 @@ def create(budget: Budget, *, user_id=None) -> Created:
         main.production = ONE
         main.updated_by_user_id = user_id
         main.save()
-        own_compositions.replace_items(main, composition_rows(canteiro, cmcc_item))
+        rows = composition_rows(canteiro, cmcc_item)
+        own_compositions.replace_items(main, rows)
 
         service = record.service
         if service is None or service.budget_id != budget.pk:
@@ -214,6 +246,7 @@ def create(budget: Budget, *, user_id=None) -> Created:
             messages.append(f"Composição {main.code} incluída no serviço {service.code} com fator 1.")
         _add_to_plan(budget, service, messages)
     plans.sync_budget_quantities(budget)
+    messages.extend(price_warnings(budget, rows[:-1]))
     if not created:
         messages.insert(0, f"Composição {main.code} atualizada.")
     return Created(record, created, messages)

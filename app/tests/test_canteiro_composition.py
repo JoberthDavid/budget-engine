@@ -46,6 +46,19 @@ class FakeCatalog:
         }
 
 
+class FakePrices:
+    def __init__(self, missing=()):
+        self.missing = set(missing)
+
+    def prices(self, codes, *, uf, data_base):
+        from quotations.domain.sicro import SicroPrice
+
+        return {
+            code: SicroPrice(code, f"Contêiner {code}", "un", PRICES[code], uf, data_base)
+            for code in codes if code not in self.missing
+        }
+
+
 class CanteiroCompositionTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -60,6 +73,10 @@ class CanteiroCompositionTests(TestCase):
         )
         BudgetSchedule.objects.create(budget=self.budget, start_month="2026-05-01", duration_months=24)
         patcher = patch("app.api.canteiro_views.get_canteiro_catalog", return_value=FakeCatalog())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.prices = FakePrices()
+        patcher = patch("app.canteiro_composition.get_sicro_prices", side_effect=lambda: self.prices)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.url = f"/budgets/{self.budget.pk}/canteiro"
@@ -78,6 +95,19 @@ class CanteiroCompositionTests(TestCase):
 
     def create(self):
         return self.client.post(f"{self.url}/composition", format="json")
+
+    def test_avisa_conteiner_sem_preco_no_sicro(self):
+        from input_values.models import BudgetInputValue
+
+        self.prices = FakePrices(missing={"M0071", "M0042"})
+        BudgetInputValue.objects.create(budget=self.budget, code="M0042", group="MA", unit="un", value=D("100"))
+        self.save()
+        messages = self.create().data["composition"]["messages"]
+        warnings = [text for text in messages if "não tem preço no SICRO" in text]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("M0071", warnings[0])
+        self.assertIn("GO 04/2026", warnings[0])
+        self.assertIn("Valores de insumo", warnings[0])
 
     def test_reproduz_a_planilha_do_dnit(self):
         saved = self.save().data
