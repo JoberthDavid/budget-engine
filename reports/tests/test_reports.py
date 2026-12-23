@@ -303,6 +303,26 @@ class ReportAPITests(ReportBase):
         line = next(row for row in equipment if row[0] == 1)
         self.assertEqual((line[1], Decimal(str(line[9]))), ("20", Decimal("29.7939")))
 
+    def test_resumo_do_transporte_por_via(self):
+        screen = {"transports": [
+            {"transport_code": "5914479", "transport_description": "Transporte 15 t - pavimentada",
+             "transport_unit": "tkm", "via": "PV", "momentum": "125312.535"},
+            {"transport_code": "5914314", "transport_description": "Transporte 6 m³ - leito natural",
+             "transport_unit": "tkm", "via": "LN", "momentum": "0"},
+            {"transport_code": "5914344", "transport_description": "Transporte 6 m³ - pavimentada",
+             "transport_unit": "tkm", "via": "PV", "momentum": "138145.206"},
+        ], "services": [], "materials": [], "issues": []}
+        with patch("reports.collect._transports", return_value=screen):
+            report = self.generate(["transports"])
+        rows = [row for row in self.workbook(report["id"])["Transportes"].iter_rows(values_only=True)]
+        start = next(index for index, row in enumerate(rows) if row[0] == "Grupo")
+        self.assertEqual(rows[start][:5], ("Grupo", "Código", "Descrição transporte", "Unidade", "Total"))
+        body = [row[:2] for row in rows[start + 1:start + 6]]
+        # Leito natural antes de pavimentado; dentro do grupo, por código.
+        self.assertEqual(body, [("LEITO NATURAL", None), (None, "5914314"), ("PAVIMENTADO", None),
+                                (None, "5914344"), (None, "5914479")])
+        self.assertEqual(Decimal(str(rows[start + 4][4])), Decimal("138145.206"))
+
     def test_secao_que_falha_nao_derruba_o_relatorio(self):
         with patch("reports.collect._mobilization", side_effect=RuntimeError("pricebook fora do ar")):
             report = self.generate(["mobilization"])

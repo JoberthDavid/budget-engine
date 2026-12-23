@@ -977,42 +977,82 @@ def _own_codes(own) -> str:
     return "; ".join(codes)
 
 
+VIA_NAMES = {"LN": "Leito natural", "PV": "Pavimentado", "RP": "Revestimento primário", "FO": "Ferrovia"}
+
+
+def _transport_summary(sheet: Sheet, transports: list[dict]) -> int:
+    """Resumo do transporte no padrão do DNIT: momento total de cada
+    composição de transporte, por tipo de via (grupo numa linha própria)."""
+    columns = [Col("Grupo"), Col("Código"), Col("Descrição transporte"), Col("Unidade"), Col("Total", "qty")]
+    header = sheet.row
+    for index, column in enumerate(columns, start=1):
+        cell = sheet.ws.cell(header, index, column.header)
+        cell.font = BOLD
+        cell.fill = HEADER_FILL
+        cell.border = HEADER_BORDER
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    sheet.ws.row_dimensions[header].height = 22
+    sheet.row += 1
+    order = list(VIA_NAMES)
+    by_via: dict[str, list[dict]] = {}
+    for item in transports:
+        by_via.setdefault(str(item.get("via") or ""), []).append(item)
+    for via in sorted(by_via, key=lambda via: (order.index(via) if via in order else len(order), via)):
+        group = sheet.ws.cell(sheet.row, 1, VIA_NAMES.get(via, via or "Sem via").upper())
+        group.font = BOLD
+        sheet.row += 1
+        for item in sorted(by_via[via], key=lambda item: str(item.get("transport_code"))):
+            sheet._row(columns, [None, item.get("transport_code"), item.get("transport_description"),
+                                 item.get("transport_unit"), item.get("momentum")], 1)
+            sheet.ws.cell(sheet.row - 1, 2).alignment = Alignment(horizontal="center", vertical="top")
+            sheet.ws.cell(sheet.row - 1, 4).alignment = Alignment(horizontal="center", vertical="top")
+    sheet.blank()
+    return header
+
+
 def _transports(sheet: Sheet, data: ReportData) -> None:
-    sheet.title("Transportes", "Massa, DMT e momento de transporte por serviço")
+    sheet.title("Resumo do transporte", "Momento de transporte por composição e tipo de via; abaixo, por serviço")
     if _error(sheet, data, "transports"):
         return
     screen = data.screens.get("transports") or {}
+    transports = screen.get("transports") or []
+    if transports:
+        header = _transport_summary(sheet, transports)
+        sheet.repeat_header(header, 0)
+    else:
+        sheet.note("Nenhum transporte calculado para o orçamento.")
     rows = []
     for service in screen.get("services") or []:
         for line in service.get("items") or []:
-            transports = line.get("transports") or [{}]
-            for transport in transports:
+            for transport in line.get("transports") or [{}]:
                 rows.append([
                     service.get("code"), line.get("item_code"), line.get("item_description"), line.get("item_unit"),
-                    line.get("mass"), line.get("dmt"), transport.get("via"), transport.get("transport_code"),
-                    transport.get("km"), transport.get("momentum"),
+                    line.get("mass"), line.get("dmt"), VIA_NAMES.get(transport.get("via"), transport.get("via")),
+                    transport.get("transport_code"), transport.get("km"), transport.get("momentum"),
                 ])
-    header = sheet.table(
-        [Col("Serviço"), Col("Material"), Col("Descrição"), Col("Unidade"), Col("Massa (t)", "qty"),
-         Col("DMT (km)", "km"), Col("Via"), Col("Transporte"), Col("Distância (km)", "km"), Col("Momento (t·km)", "qty")],
-        rows,
-    )
-    sheet.repeat_header(header, 1)
-    sheet.heading("Materiais")
-    sheet.table(
-        [Col("Material"), Col("Descrição"), Col("Unidade"), Col("Massa (t)", "qty"), Col("Momento (t·km)", "qty"),
-         Col("DMT (km)", "km")],
-        [[item.get("item_code"), item.get("item_description"), item.get("item_unit"), item.get("mass"),
-          item.get("momentum"), item.get("dmt")] for item in screen.get("materials") or []],
-    )
-    sheet.heading("Momento por transporte")
-    sheet.table(
-        [Col("Transporte"), Col("Descrição"), Col("Unidade"), Col("Via"), Col("Momento", "qty")],
-        [[item.get("transport_code"), item.get("transport_description"), item.get("transport_unit"), item.get("via"),
-          item.get("momentum")] for item in screen.get("transports") or []],
-    )
-    _issues(sheet, screen.get("issues"))
-    sheet.widths([14, 14, 45, 9, 14, 12, 8, 14, 14, 16])
+    if rows:
+        sheet.heading("Momento por serviço")
+        first = sheet.row + 1
+        sheet.table(
+            [Col("Serviço"), Col("Material"), Col("Descrição"), Col("Unidade"), Col("Massa (t)", "qty"),
+             Col("DMT (km)", "km"), Col("Via"), Col("Transporte"), Col("Distância (km)", "km"),
+             Col("Momento (t·km)", "qty")],
+            rows,
+        )
+        for row in range(first, first + len(rows)):
+            sheet.ws.cell(row, 7).alignment = Alignment(horizontal="left", vertical="top", indent=1)
+    materials = screen.get("materials") or []
+    if materials:
+        sheet.heading("Materiais")
+        sheet.table(
+            [Col("Material"), Col("Descrição"), Col("Unidade"), Col("Massa (t)", "qty"), Col("DMT (km)", "km"),
+             Col("Momento (t·km)", "qty")],
+            [[item.get("item_code"), item.get("item_description"), item.get("item_unit"), item.get("mass"),
+              item.get("dmt"), item.get("momentum")] for item in materials],
+            first_column=2,
+        )
+    _issues(sheet, screen.get("issues"), first_column=2)
+    sheet.widths([27, 12, 75, 9, 16, 12, 24, 12, 14, 16])
 
 
 def _fit(sheet: Sheet, data: ReportData) -> None:
