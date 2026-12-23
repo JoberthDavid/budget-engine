@@ -979,3 +979,60 @@ class RemoveCombinedMigrationTests(AsphaltCompositionBase):
         self.assertTrue(OwnItem.objects.filter(pk=item.pk).exists())
         self.assertFalse(self.service.compositions.exists())
         self.assertFalse(OwnItem.objects.filter(pk=draft_item.pk).exists())
+
+
+class GeneratedItemsFollowProjectTests(AsphaltCompositionBase):
+    """Projeto que ganha equipe depois: as composições geradas vão junto."""
+
+    def test_equipe_nova_leva_aquisicao_e_transporte_e_renomeia_o_repetido(self):
+        from own_items.compositions import budget_compositions
+        from own_items.models import OwnItem
+
+        self.configure()
+        self.assertEqual(self.create().status_code, 201)
+        self.assertEqual(self.create(kind="ACQUISITION").status_code, 201)
+        project = self.budget.project
+        self.assertEqual((project.team_id, project.owner_user_id), (None, None))
+        # A equipe já tem um PC-0001 (de outro projeto).
+        OwnItem.objects.create(kind="CO", code="PC-0001", description="Outra", unit="m", team_id=7, production=1)
+
+        project.team_id = 7
+        project.save()
+
+        moved = OwnItem.objects.filter(team_id=7).exclude(description="Outra")
+        self.assertEqual(sorted(moved.values_list("code", flat=True)), ["PC-0002", "PC-0003", "PM-0001"])
+        transport = OwnItem.objects.get(team_id=7, description__startswith="Transporte de")
+        self.assertEqual(transport.code, "PC-0003")
+        # A composição do serviço e o cálculo acham o código novo.
+        self.assertEqual(sorted(self.service.compositions.values_list("composition_id", flat=True)),
+                         ["PC-0002", "PC-0003"])
+        self.assertEqual(
+            sorted(item.code for item in budget_compositions(self.budget)), ["PC-0002", "PC-0003"]
+        )
+        self.assertEqual(transport.composition_items.get().code, "PM-0001")
+
+    def test_migration_leva_os_orfaos(self):
+        from app.models import BudgetComposition, CanteiroComposition, Project
+        from asphalt.models import AsphaltComposition
+        from mobilization.models import MobilizationComposition
+        from own_items.models import OwnCompositionItem, OwnItem
+        from own_items.relocate import relocate_generated_items
+
+        self.configure()
+        self.create()
+        # Equipe gravada sem passar pelo save (como no banco antigo).
+        Project.objects.filter(pk=self.budget.project_id).update(team_id=3)
+        project = Project.objects.get(pk=self.budget.project_id)
+        log = relocate_generated_items(
+            project, OwnItem=OwnItem, OwnCompositionItem=OwnCompositionItem, BudgetComposition=BudgetComposition,
+            AsphaltComposition=AsphaltComposition, CanteiroComposition=CanteiroComposition,
+            MobilizationComposition=MobilizationComposition,
+        )
+        self.assertEqual(sorted(log), ["PC-0001", "PM-0001"])
+        self.assertFalse(OwnItem.objects.filter(team_id__isnull=True).exists())
+        # Segunda vez não faz nada.
+        self.assertEqual(relocate_generated_items(
+            project, OwnItem=OwnItem, OwnCompositionItem=OwnCompositionItem, BudgetComposition=BudgetComposition,
+            AsphaltComposition=AsphaltComposition, CanteiroComposition=CanteiroComposition,
+            MobilizationComposition=MobilizationComposition,
+        ), [])

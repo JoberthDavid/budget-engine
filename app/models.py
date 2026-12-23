@@ -47,6 +47,18 @@ class Project(models.Model):
     def __str__(self):
         return f"{self.code} - {self.name}"
 
+    def save(self, *args, **kwargs):
+        """Mudou a equipe ou o dono: os itens próprios gerados pelas telas
+        (asfálticos, canteiro, mobilização) vão junto (own_items.relocate)."""
+        previous = None
+        if self.pk:
+            previous = Project.objects.filter(pk=self.pk).values("team_id", "owner_user_id").first()
+        super().save(*args, **kwargs)
+        if previous and (previous["team_id"], previous["owner_user_id"]) != (self.team_id, self.owner_user_id):
+            from own_items.relocate import relocate_for
+
+            relocate_for(self)
+
 
 class Budget(models.Model):
 
