@@ -168,6 +168,18 @@ def _sicro_material(budget: Budget, code: str):
     return prices.get(code), None
 
 
+def _used_in_own_compositions(budget: Budget, code: str):
+    """A linha de material com o código numa composição própria do projeto."""
+    from own_items.models import OwnCompositionItem
+    from own_items.pricing import project_items
+
+    compositions = project_items(budget.project).filter(kind="CO")
+    return (
+        OwnCompositionItem.objects.filter(composition__in=compositions, code=code, input_group="MA")
+        .order_by("-composition_id").first()
+    )
+
+
 @api_view(["GET", "POST"])
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasInputValueScope])
@@ -217,11 +229,19 @@ def budget_input_values(request, budget_id):
     elif item.group == BudgetInputValue.Group.MATERIAL:
         price, error = _sicro_material(budget, code)
         if price is None and error is None:
-            return _error(
-                "code",
-                f"Material {code} não encontrado no SICRO de {budget.source_file_uf.upper()} "
-                f"em {budget.monetary_base_date.isoformat()}.",
-            )
+            # Fora do SICRO da UF e data-base (ex.: contêiner do canteiro numa
+            # tabela antiga): vale com descrição e unidade, informadas ou as
+            # da linha da composição própria do projeto que usa o material.
+            used = _used_in_own_compositions(budget, code)
+            item.description = item.description or (used.description if used else "")
+            item.unit = item.unit or (used.unit if used else "")
+            if not item.description or not item.unit:
+                return _error(
+                    "code",
+                    f"Material {code} não encontrado no SICRO de {budget.source_file_uf.upper()} "
+                    f"em {budget.monetary_base_date.isoformat()}: informe a descrição e a unidade "
+                    "para usar o valor sem o SICRO.",
+                )
         if price is not None:
             item.description = item.description or price.description
             item.unit = item.unit or price.unit

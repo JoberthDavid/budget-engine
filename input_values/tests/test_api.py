@@ -55,6 +55,32 @@ class InputValueApiTests(QuotationAPITestBase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("não encontrado no SICRO", response.json()["code"][0])
 
+    def test_material_fora_do_sicro_vale_com_descricao_e_unidade(self):
+        response = self.client.post(
+            self.url(), {"code": "X999", "group": "MA", "value": "10", "description": "Contêiner", "unit": "un"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        item = self.budget.input_values.get()
+        self.assertEqual((item.description, item.unit, item.sicro_value), ("Contêiner", "un", None))
+        from own_items.pricing import budget_engine_values
+
+        values = budget_engine_values(self.budget)
+        sent = [value.engine_data() for value in values.values if value.code == "X999"]
+        self.assertEqual((sent[0]["group"], sent[0]["unit"]), ("MA", "un"))
+
+    def test_material_fora_do_sicro_usado_em_composicao_propria_traz_descricao_e_unidade(self):
+        from own_items.models import OwnCompositionItem, OwnItem
+
+        main = OwnItem.objects.create(kind="CO", code="PC-0001", description="Canteiro", unit="un", production=1)
+        OwnCompositionItem.objects.create(
+            composition=main, input_group="MA", code="M0071", description="Contêiner para guarita", unit="un",
+            quantity=Decimal("0.1"),
+        )
+        response = self.client.post(self.url(), {"code": "M0071", "group": "MA", "value": "38431.51"}, format="json")
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual((response.json()["description"], response.json()["unit"]), ("Contêiner para guarita", "un"))
+
     def test_equipamento_exige_produtivo_ou_improdutivo(self):
         response = self.client.post(self.url(), {"code": "E9001", "group": "EQ", "value": "10"}, format="json")
         self.assertEqual(response.status_code, 400)
@@ -187,7 +213,10 @@ class InputValueCalculationTests(TestCase):
         request = budget_calculation_request(self.budget)
         self.assertEqual(
             sorted(request.input_values, key=lambda item: item.code),
-            [InputValueInput("E9001", Decimal("150.0000"), "PR"), InputValueInput("M0028", Decimal("95.5000"), None)],
+            [
+                InputValueInput("E9001", Decimal("150.0000"), "PR", group="EQ"),
+                InputValueInput("M0028", Decimal("95.5000"), None, group="MA"),
+            ],
         )
 
     def test_calculo_repassa_os_valores_so_quando_existem(self):

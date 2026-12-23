@@ -148,7 +148,12 @@ def budget_engine_values(budget, port=None) -> EngineValues:
             )
             priced.add(value.code)
         else:
-            sicro.append(InputValueInput(code=value.code, value=value.value, classification=classification))
+            # Grupo e unidade: sem preço no SICRO da UF/data-base (material fora
+            # da tabela), o composition-engine usa o valor com eles.
+            sicro.append(InputValueInput(
+                code=value.code, value=value.value, classification=classification,
+                group=value.group or None, unit=value.unit or None,
+            ))
 
     # Frete dos materiais asfálticos (Portaria DNIT 1977/2017): insumo das
     # composições de transporte da tela, com o preço recalculado agora.

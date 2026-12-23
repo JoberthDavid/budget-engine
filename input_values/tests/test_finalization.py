@@ -226,7 +226,7 @@ class FinalizationTests(TestCase):
         self.assertEqual(detail["finalization"]["total_cost"], "380.00")
         data = self.client.get(self.url("calculation-data")).json()
         self.assertEqual(len(data["input_values"]), 4)
-        self.assertIn({"code": "E9592", "value": "50.0000", "classification": "PR"}, data["input_values"])
+        self.assertIn({"code": "E9592", "value": "50.0000", "classification": "PR", "group": "EQ", "unit": "h"}, data["input_values"])
         self.assertEqual(sorted(item["generic_item"] for item in data["compositions_by_base_date"]["2023-07-01"]),
                          ["0307731", "5914655"])
 
