@@ -10,7 +10,7 @@ PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "index_cap_id",
                                                "index_adp_id", "index_emulsion_id",
                                                "index_transport_id", "pis_percent",
                                                "cofins_percent", "destination",
-                                               "destination_uf",
+                                               "destination_uf", "icms_regime",
                                                "destination_latitude",
                                                "destination_longitude", "route_factor"}
 POST  budgets/<id>/asphalt-materials/compositions
@@ -44,8 +44,9 @@ Sugestão de km: com as coordenadas da obra e as da origem (refinarias
 importadas de shapefile), straight_km = distância em linha reta
 (haversine) e suggested_km = straight_km × fator de sinuosidade (1,30 por
 padrão). É só sugestão: os km que valem são os gravados nas rotas.
-ICMS: a aresta do grafo do pricebook-engine da UF da origem para a UF da
-obra (destination_uf; vazio = a UF do orçamento), na aquisição e no frete.
+ICMS: pela hipótese do orçamento (icms_regime: OBRA, USINA ou ORIGEM), lida
+no grafo origem → destino do pricebook-engine, na aquisição e no frete; a UF
+da obra é destination_uf (vazio = a UF do orçamento).
 As origens (refinarias e distribuidoras) e o grafo do ICMS são cadastrados no
 admin do pricebook-engine; as rotas guardam o id da origem de lá. Todas as respostas devolvem a tela
 atualizada. Orçamento finalizado não muda (409).
@@ -69,7 +70,7 @@ from app.api.budget_permissions import _MethodScope
 from app.models import Budget
 from asphalt import application
 from asphalt.application import build_report, composition_price, freight_price, get_config
-from asphalt.domain import FAMILY_NAMES, FREIGHT_BASE_MONTH, FREIGHT_COEFFICIENTS, FREIGHT_FIXED, VIAS, suggested_km
+from asphalt.domain import ICMS_REGIMES, FAMILY_NAMES, FREIGHT_BASE_MONTH, FREIGHT_COEFFICIENTS, FREIGHT_FIXED, VIAS, suggested_km
 from asphalt import compositions as asphalt_compositions
 from asphalt.models import AsphaltComposition, AsphaltOriginRoute
 from bdi.models import BudgetBDI
@@ -114,6 +115,7 @@ class ConfigSerializer(serializers.Serializer):
     destination = serializers.CharField(max_length=200, required=False, allow_blank=True)
     # UF da obra no grafo do ICMS; vazio = a UF do orçamento.
     destination_uf = serializers.ChoiceField(choices=[("", ""), *[(uf, uf) for uf in UFS]], required=False)
+    icms_regime = serializers.ChoiceField(choices=list(ICMS_REGIMES), required=False)
     destination_latitude = serializers.DecimalField(
         max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"),
         required=False, allow_null=True,
@@ -188,7 +190,9 @@ def _result(item) -> dict:
     return {
         "origin_id": item.origin.id,
         "icms": _text(item.icms),
-        "icms_route": f"{item.origin.uf} → {item.destination_uf}" if item.destination_uf else item.origin.uf,
+        "icms_route": item.icms_route,
+        "icms_interstate": _text(item.icms_interstate),
+        "icms_difal": _text(item.icms_difal),
         "tax_rate": _text(item.tax_rate),
         "anp_month": _date(item.anp_month),
         "anp_locality": item.anp_locality,
@@ -300,6 +304,11 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
         # UF da obra adotada no grafo do ICMS (a da configuração ou a do orçamento).
         "destination_uf": report.destination_uf,
         "ufs": list(UFS),
+        # Hipóteses de ICMS do comprador (obra, usina, interna da origem).
+        "icms_regimes": [
+            {"code": code, "label": label, "description": description}
+            for code, (label, description) in ICMS_REGIMES.items()
+        ],
         "monetary_base_date": _date(budget.monetary_base_date),
         "target_month": _date(report.target),
         "config": {
@@ -309,6 +318,7 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
             "cofins_percent": _text(report.config.cofins_percent),
             "destination": report.config.destination,
             "destination_uf": report.config.destination_uf,
+            "icms_regime": report.config.icms_regime,
             "destination_latitude": _text(report.config.destination_latitude),
             "destination_longitude": _text(report.config.destination_longitude),
             "route_factor": _text(report.config.route_factor),
@@ -417,6 +427,8 @@ def budget_asphalt_materials(request, budget_id: int):
         config.destination = data["destination"]
     if "destination_uf" in data:
         config.destination_uf = data["destination_uf"]
+    if "icms_regime" in data:
+        config.icms_regime = data["icms_regime"]
     if "destination_latitude" in data:
         config.destination_latitude = data["destination_latitude"]
         config.destination_longitude = data["destination_longitude"]

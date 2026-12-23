@@ -127,6 +127,18 @@ class AsphaltDomainTests(SimpleTestCase):
         self.assertIn("industrialização", portaria_origin_error(record("refinaria"), emulsion))
         self.assertIsNone(portaria_origin_error(record("distribuidora"), emulsion))
 
+    def test_hipoteses_de_icms(self):
+        from asphalt.domain import IcmsChoice, icms_choice
+
+        graph = {("SP", "GO"): D("7"), ("GO", "GO"): D("19"), ("SP", "SP"): D("18")}
+        self.assertEqual(icms_choice("OBRA", "SP", "GO", graph), IcmsChoice(D("19"), "SP → GO + DIFAL", D("7"), D("12")))
+        self.assertEqual(icms_choice("OBRA", "GO", "GO", graph), IcmsChoice(D("19"), "GO → GO"))
+        self.assertEqual(icms_choice("USINA", "SP", "GO", graph), IcmsChoice(D("7"), "SP → GO"))
+        self.assertEqual(icms_choice("ORIGEM", "SP", "GO", graph), IcmsChoice(D("18"), "SP → SP"))
+        # Sem a interestadual, a obra ainda tem a interna do destino, sem o DIFAL.
+        self.assertEqual(icms_choice("OBRA", "MG", "GO", graph), IcmsChoice(D("19"), "MG → GO + DIFAL", None, None))
+        self.assertIsNone(icms_choice("USINA", "MG", "GO", graph).rate)
+
     def test_origem_fornece_so_os_materiais_listados(self):
         self.assertTrue(origin(codes=()).supplies("M0104"))
         self.assertFalse(origin(codes=("M1946",)).supplies("M0104"))
@@ -141,8 +153,7 @@ class FakeAsphalt:
     def __init__(self):
         self.origins_table = [REFINERY, DISTRIBUTOR, INACTIVE]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
-        self.icms_graph = None
-        self.icms_calls = []
+        self.icms_edges = {}
         self.prices_table = {
             "MG": {CAP_ANP: AnpPrice(month("2023-05"), D("3000"), "MG")},
             "GO": {
@@ -158,12 +169,9 @@ class FakeAsphalt:
             raise PricebookError(self.error)
         return list(self.origins_table)
 
-    def icms_to(self, destination_uf):
-        """Arestas do grafo que chegam ao destino; sem grafo, a tabela por origem."""
-        self.icms_calls.append(destination_uf)
-        if self.icms_graph is not None:
-            return {origin: rate for (origin, destination), rate in self.icms_graph.items() if destination == destination_uf}
-        return dict(self.icms_table)
+    def icms_graph(self):
+        """Grafo do ICMS: a diagonal vem da tabela por UF; as demais arestas, de icms_edges."""
+        return {**{(uf, uf): rate for uf, rate in self.icms_table.items()}, **self.icms_edges}
 
     def prices(self, uf, target):
         self.price_calls.append((uf, target))
@@ -209,6 +217,10 @@ class AsphaltBase(QuotationAPITestBase):
         super().setUp()
         self.asphalt = FakeAsphalt()
         self.asphalt_indexes = AsphaltIndexes()
+        # Os cálculos abaixo usam a interna da UF da origem (editais do DNIT).
+        from asphalt.models import AsphaltBudgetConfig
+
+        AsphaltBudgetConfig.objects.update_or_create(budget=self.budget, defaults={"icms_regime": "ORIGEM"})
         for name, value in (("get_asphalt_prices", self.asphalt), ("get_adjustment_indexes", self.asphalt_indexes)):
             patcher = patch(f"asphalt.application.{name}", return_value=value)
             patcher.start()
@@ -303,36 +315,52 @@ class AsphaltAPITests(AsphaltBase):
         self.assertIn("ANP não tem preço", emulsion_refinery["error"])
         self.assertEqual(emulsion["adopted_origin_id"], self.distributor.id)
 
-    def test_icms_pela_aresta_origem_destino(self):
-        self.asphalt.icms_graph = {
-            ("MG", "GO"): D("7"), ("GO", "GO"): D("19"),
-            ("MG", self.budget.source_file_uf.upper()): D("12"), ("GO", self.budget.source_file_uf.upper()): D("12"),
-        }
-        # Sem UF da obra na configuração: a UF do orçamento.
-        body = self.client.get(self.url()).json()
-        self.assertEqual(body["destination_uf"], self.budget.source_file_uf.upper())
-        self.assertEqual(self.asphalt.icms_calls[-1], self.budget.source_file_uf.upper())
+    def test_hipoteses_de_icms_obra_usina_e_origem(self):
+        # Refinaria em MG, distribuidora em GO; obra em GO.
+        self.asphalt.icms_edges = {("MG", "GO"): D("7")}
+        self.asphalt.icms_table["GO"] = D("19")
+        body = self.client.patch(self.url(), {"destination_uf": "GO", "icms_regime": "OBRA"}, format="json").json()
+        self.assertEqual((body["destination_uf"], body["config"]["icms_regime"]), ("GO", "OBRA"))
+        self.assertEqual([item["code"] for item in body["icms_regimes"]], ["OBRA", "USINA", "ORIGEM"])
 
-        body = self.client.patch(self.url(), {"destination_uf": "GO"}, format="json").json()
-        self.assertEqual((body["destination_uf"], body["config"]["destination_uf"]), ("GO", "GO"))
-        by_origin = {item["origin_id"]: item for item in body["products"][0]["origins"]}
-        refinery, distributor = by_origin[self.refinery.id], by_origin[self.distributor.id]
-        # MG → GO: interestadual (7%); GO → GO: interna (19%).
-        self.assertEqual((refinery["icms"], refinery["icms_route"]), ("7", "MG → GO"))
-        self.assertEqual((distributor["icms"], distributor["icms_route"]), ("19", "GO → GO"))
-        # 7 + 1,65 + 7,6.
-        self.assertEqual(refinery["tax_rate"], "16.250")
+        def origins(body):
+            items = {item["origin_id"]: item for item in body["products"][0]["origins"]}
+            return items[self.refinery.id], items[self.distributor.id]
 
-        # Aresta sem alíquota: a origem avisa qual falta.
-        del self.asphalt.icms_graph[("GO", "GO")]
-        body = self.client.get(self.url()).json()
-        distributor = next(i for i in body["products"][0]["origins"] if i["origin_id"] == self.distributor.id)
-        self.assertIn("ICMS de GO → GO", distributor["error"])
-        self.assertTrue(any("GO → GO" in message for message in body["messages"]))
+        # Obra: interna de GO para todos; MG → GO = 7 + DIFAL 12.
+        refinery, distributor = origins(body)
+        self.assertEqual((refinery["icms"], refinery["icms_route"]), ("19", "MG → GO + DIFAL"))
+        self.assertEqual((refinery["icms_interstate"], refinery["icms_difal"]), ("7", "12"))
+        self.assertEqual((distributor["icms"], distributor["icms_route"], distributor["icms_difal"]),
+                         ("19", "GO → GO", None))
+        # 19 + 1,65 + 7,6.
+        self.assertEqual(refinery["tax_rate"], "28.250")
 
+        # Usina: a interestadual da origem para a obra.
+        refinery, distributor = origins(self.client.patch(self.url(), {"icms_regime": "USINA"}, format="json").json())
+        self.assertEqual((refinery["icms"], refinery["icms_route"], refinery["icms_difal"]), ("7", "MG → GO", None))
+        self.assertEqual(distributor["icms"], "19")
+
+        # Interna da origem (DNIT): MG 18.
+        refinery, _ = origins(self.client.patch(self.url(), {"icms_regime": "ORIGEM"}, format="json").json())
+        self.assertEqual((refinery["icms"], refinery["icms_route"]), ("18", "MG → MG"))
+
+        # Aresta sem alíquota: a origem e os avisos dizem qual falta.
+        body = self.client.patch(self.url(), {"icms_regime": "USINA", "destination_uf": "BA"}, format="json").json()
+        refinery, _ = origins(body)
+        self.assertIn("ICMS de MG → BA", refinery["error"])
+        self.assertTrue(any("MG → BA" in message for message in body["messages"]))
+
+        self.assertEqual(self.client.patch(self.url(), {"icms_regime": "X"}, format="json").status_code, 400)
         self.assertEqual(self.client.patch(self.url(), {"destination_uf": "XX"}, format="json").status_code, 400)
         body = self.client.patch(self.url(), {"destination_uf": ""}, format="json").json()
         self.assertEqual(body["destination_uf"], self.budget.source_file_uf.upper())
+
+    def test_obra_e_o_padrao_da_hipotese_de_icms(self):
+        from asphalt.models import AsphaltBudgetConfig
+
+        AsphaltBudgetConfig.objects.filter(budget=self.budget).delete()
+        self.assertEqual(self.client.get(self.url()).json()["config"]["icms_regime"], "OBRA")
 
     def test_pedagio_na_rota(self):
         self.configure()
@@ -535,7 +563,7 @@ class AdapterTests(SimpleTestCase):
             record = adapter.origins()[0]
         self.assertEqual((record.kind, record.latitude, record.longitude), ("refinaria", D("-19.977100"), D("-44.095700")))
 
-    def test_icms_pelas_arestas_que_chegam_ao_destino(self):
+    def test_grafo_do_icms(self):
         from asphalt.adapters import ICMS_PATH, PricebookAsphaltAdapter
 
         adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
@@ -543,11 +571,12 @@ class AdapterTests(SimpleTestCase):
             {"origin_uf": "MG", "destination_uf": "GO", "rate": "7.0000"},
             {"origin_uf": "GO", "destination_uf": "GO", "rate": "19.0000"},
             {"origin_uf": "SP", "destination_uf": "GO", "rate": None},
-            {"origin_uf": "GO", "destination_uf": "DF", "rate": "12.0000"},
+            {"origin_uf": "go", "destination_uf": "df", "rate": "12.0000"},
         ]
         with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows) as reader:
-            self.assertEqual(adapter.icms_to("go"), {"MG": D("7"), "GO": D("19"), "SP": None})
-        self.assertEqual(reader.call_args.args, (ICMS_PATH, {"destination_uf": "GO"}))
+            self.assertEqual(adapter.icms_graph(), {("MG", "GO"): D("7"), ("GO", "GO"): D("19"),
+                                                    ("SP", "GO"): None, ("GO", "DF"): D("12")})
+        self.assertEqual(reader.call_args.args, (ICMS_PATH, {}))
         self.assertTrue(ICMS_PATH.endswith("/buscar-aliquotas-icms-interestaduais/"))
 
     def test_ultimo_preco_da_uf_e_regiao_quando_falta(self):

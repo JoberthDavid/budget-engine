@@ -63,14 +63,15 @@ class PricebookAsphaltAdapter(_PricebookReader):
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das origens de materiais asfálticos fora do contrato do pricebook-engine.") from exc
 
-    def icms_to(self, destination_uf: str) -> dict[str, Decimal | None]:
-        """Arestas do grafo do ICMS que chegam à UF da obra: {UF de origem: alíquota (%)}."""
-        rows = self._rows(ICMS_PATH, {"destination_uf": destination_uf.upper()})
+    def icms_graph(self) -> dict[tuple[str, str], Decimal | None]:
+        """Grafo do ICMS: {(UF de origem, UF de destino): alíquota (%)}."""
+        rows = self._rows(ICMS_PATH, {})
         try:
             return {
-                str(row["origin_uf"]).upper(): (None if row.get("rate") in (None, "") else Decimal(str(row["rate"])))
+                (str(row["origin_uf"]).upper(), str(row["destination_uf"]).upper()): (
+                    None if row.get("rate") in (None, "") else Decimal(str(row["rate"]))
+                )
                 for row in rows
-                if str(row["destination_uf"]).upper() == destination_uf.upper()
             }
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das alíquotas de ICMS fora do contrato do pricebook-engine.") from exc

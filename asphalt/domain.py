@@ -216,9 +216,12 @@ class FreightLine:
 @dataclass
 class OriginResult:
     origin: Origin
-    # Aresta do grafo do ICMS: UF da origem → UF da obra (destination_uf).
+    # Alíquota de ICMS da hipótese escolhida e a aresta do grafo usada; na
+    # obra (consumidor final), a interestadual e o DIFAL que a completam.
     icms: Decimal | None = None
-    destination_uf: str | None = None
+    icms_route: str | None = None
+    icms_interstate: Decimal | None = None
+    icms_difal: Decimal | None = None
     tax_rate: Decimal | None = None
     anp_month: date | None = None
     anp_locality: str | None = None
@@ -299,6 +302,57 @@ def freight_equation(km: dict[str, Decimal]) -> tuple[Decimal, list[FreightLine]
     return total.quantize(PRICE), lines
 
 
+# Hipóteses de ICMS do comprador (aquisição e frete):
+# - OBRA: a construtora compra para a obra como consumidora final, não
+#   contribuinte; o remetente destaca a interestadual e recolhe o DIFAL ao
+#   destino (EC 87/2015, LC 190/2022): a carga é a alíquota interna da UF da obra.
+# - USINA: contribuinte do ICMS (usina de mistura, fábrica de emulsão) que
+#   usa o material como insumo: só a interestadual (7% ou 12%) da origem para
+#   o destino; na mesma UF, a interna.
+# - ORIGEM: prática dos editais do DNIT (Portaria 1977/2017, art. 2º): a
+#   alíquota interna da UF da origem (da refinaria ou distribuidora).
+ICMS_REGIMES = {
+    "OBRA": (
+        "Obra — consumidor final",
+        "Construtora não contribuinte: interestadual + DIFAL = alíquota interna da UF da obra.",
+    ),
+    "USINA": (
+        "Usina — contribuinte",
+        "Usina ou fábrica contribuinte do ICMS: alíquota interestadual da origem para a UF da obra "
+        "(7% ou 12%); na mesma UF, a interna. O crédito do ICMS não é abatido aqui.",
+    ),
+    "ORIGEM": (
+        "Interna da origem (DNIT)",
+        "Portaria DNIT 1977/2017, art. 2º, como nos editais: a alíquota interna da UF da refinaria ou distribuidora.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class IcmsChoice:
+    rate: Decimal | None
+    route: str
+    interstate: Decimal | None = None
+    difal: Decimal | None = None
+
+
+def icms_choice(
+    regime: str, origin_uf: str, destination_uf: str, graph: dict[tuple[str, str], Decimal | None]
+) -> IcmsChoice:
+    """Alíquota de ICMS da hipótese, lida no grafo (origem, destino) do pricebook-engine."""
+    if regime == "ORIGEM":
+        return IcmsChoice(graph.get((origin_uf, origin_uf)), f"{origin_uf} → {origin_uf}")
+    if regime == "USINA":
+        return IcmsChoice(graph.get((origin_uf, destination_uf)), f"{origin_uf} → {destination_uf}")
+    # OBRA: a interna do destino; fora da UF, interestadual + DIFAL.
+    rate = graph.get((destination_uf, destination_uf))
+    if origin_uf == destination_uf:
+        return IcmsChoice(rate, f"{origin_uf} → {destination_uf}")
+    interstate = graph.get((origin_uf, destination_uf))
+    difal = rate - interstate if rate is not None and interstate is not None else None
+    return IcmsChoice(rate, f"{origin_uf} → {destination_uf} + DIFAL", interstate, difal)
+
+
 def origin_result(
     *,
     origin: Origin,
@@ -311,12 +365,12 @@ def origin_result(
     cofins: Decimal = ZERO,
     freight_adjustment: tuple[Decimal | None, str | None] = (None, None),
     origin_error: str | None = None,
-    destination_uf: str | None = None,
+    icms_route: str | None = None,
 ) -> OriginResult:
     """adjustment: (fator do índice setorial do mês da ANP até a data-base,
     erro); freight_adjustment: (fator do índice de Pavimentação de 07/2014
     até a data-base, erro); origin_error: a origem não serve (art. 4º)."""
-    result = OriginResult(origin=origin, icms=icms, toll=origin.toll or ZERO, destination_uf=destination_uf)
+    result = OriginResult(origin=origin, icms=icms, toll=origin.toll or ZERO, icms_route=icms_route)
     if origin_error:
         result.eligible = False
 
@@ -333,8 +387,9 @@ def origin_result(
     result.adjusted_price = (anp.price * factor).quantize(PRICE)
 
     if icms is None:
-        route = f"{origin.uf} → {destination_uf}" if destination_uf else origin.uf
-        result.error = origin_error or f"Informe a alíquota de ICMS de {route} no admin do pricebook-engine."
+        result.error = origin_error or (
+            f"Informe a alíquota de ICMS de {icms_route or origin.uf} no admin do pricebook-engine."
+        )
         return result
     taxes = Taxes(icms, pis, cofins)
     result.tax_rate = taxes.acquisition

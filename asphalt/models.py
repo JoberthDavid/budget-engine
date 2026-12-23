@@ -53,6 +53,14 @@ class AsphaltBudgetConfig(models.Model):
     # UF da obra: o destino no grafo do ICMS (origem → destino) do
     # pricebook-engine. Vazio = a UF do orçamento (source_file_uf).
     destination_uf = models.CharField(max_length=2, blank=True, default="")
+    # Hipótese de ICMS (domain.ICMS_REGIMES): obra (consumidor final, com
+    # DIFAL), usina (contribuinte, insumo) ou a prática do DNIT (interna da
+    # UF da origem).
+    icms_regime = models.CharField(
+        max_length=10,
+        choices=[("OBRA", "Obra"), ("USINA", "Usina"), ("ORIGEM", "Interna da origem")],
+        default="OBRA",
+    )
     # Coordenadas da obra (graus, SIRGAS 2000/WGS 84) e o fator de
     # sinuosidade: km sugerido = distância em linha reta × fator.
     destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
