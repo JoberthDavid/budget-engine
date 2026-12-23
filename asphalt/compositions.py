@@ -5,8 +5,9 @@ o tipo da composição; cada uma é principal e entra num serviço do
 orçamento (existente ou novo) com o fator e o BDI informados:
 
 - "Aquisição de <descrição da ANP do produto vinculado>" (unidade do material, produção
-  1): o material do SICRO (1 unidade). Vale o preço do SICRO ou o da
-  substituição do orçamento (ANP + ICMS, Cotações);
+  1): o material do SICRO (1 unidade), substituído no orçamento pelo preço
+  calculado (ANP + ICMS + PIS + COFINS, Cotações): a criação faz a
+  substituição, se ainda não houver; com valor em Valores de insumo, vale ele;
 - "Transporte de <descrição da ANP do produto vinculado>" (t, produção 1): o frete da
   Portaria DNIT 1977/2017 da origem adotada, como um insumo próprio
   (material, t, quantidade 1) cujo preço é recalculado a cada cálculo do
@@ -130,6 +131,39 @@ def _acquisition_rows(linked) -> list[dict]:
     ]
 
 
+def _substitute(budget: Budget, linked, user_id) -> str | None:
+    """Põe o preço calculado (ANP + ICMS + PIS + COFINS) no lugar do
+    material do SICRO no orçamento, como o botão "Substituir": a composição
+    de aquisição não depende do preço do SICRO (que nem sempre existe na UF e
+    na data-base). Devolve o aviso quando não substitui."""
+    from anp.application import substitution_description
+    from input_values.api.substitution_views import _next_code
+    from input_values.models import BudgetInputSubstitution, BudgetInputValue
+
+    material = linked.material
+    current = budget.input_substitutions.filter(group="MA", sicro_code=material.code).first()
+    if current is not None:
+        if current.source != BudgetInputSubstitution.Source.ASPHALT:
+            return (f"{material.code} está substituído por uma cotação ({current.code}) em Cotações: "
+                    "vale a cotação, não o preço calculado.")
+        return None
+    if budget.input_values.filter(code=material.code).exclude(source=BudgetInputValue.Source.FINALIZATION).exists():
+        return (f"{material.code} tem valor em Valores de insumo: vale ele, não o preço calculado "
+                "(apague-o para usar ANP + ICMS + PIS + COFINS).")
+    BudgetInputSubstitution.objects.create(
+        budget=budget,
+        group="MA",
+        source=BudgetInputSubstitution.Source.ASPHALT,
+        sicro_code=material.code,
+        sicro_description=material.description[:500],
+        sicro_unit=(material.unit or "")[:30],
+        code=_next_code(budget, "MA"),
+        description=substitution_description(linked.product.name),
+        updated_by_user_id=user_id,
+    )
+    return None
+
+
 def _refresh(item: OwnItem, name: str, unit: str, user_id) -> None:
     item.description = name
     item.unit = unit
@@ -166,11 +200,6 @@ def create(
             raise AsphaltCompositionError(_why_no_freight(linked), conflict=True)
 
     warnings: list[str] = []
-    if kind == ACQUISITION and not budget.input_substitutions.filter(group="MA", sicro_code=material.code).exists():
-        warnings.append(
-            f"{material.code} está com o preço do SICRO na composição: use \"Substituir\" para o preço "
-            "calculado (ANP + ICMS + PIS + COFINS)."
-        )
 
     name = composition_name(kind, linked.product.name)
     unit = material.unit if kind == ACQUISITION else "t"
@@ -189,6 +218,9 @@ def create(
             _refresh(item, name, unit, user_id)
         if kind == ACQUISITION:
             own_compositions.replace_items(item, _acquisition_rows(linked))
+            warning = _substitute(budget, linked, user_id)
+            if warning:
+                warnings.append(warning)
         else:
             freight_name = freight_description(linked)
             freight = record.freight_item

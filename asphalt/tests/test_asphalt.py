@@ -655,7 +655,7 @@ class AsphaltSubstitutionTests(AsphaltBase):
 
         self.assertEqual(
             self.values()["M0104"],
-            {"code": "M0104", "value": "4338.9831", "classification": None,
+            {"code": "M0104", "value": "4338.9831", "classification": None, "group": "MA", "unit": "t",
              "substitute_code": "CT-MA-001", "substitute_description": "CAP 50/70 (ANP + ICMS + PIS + COFINS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
@@ -821,7 +821,15 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         self.assertEqual(response.status_code, 201, response.content)
         created = response.json()["created"]
         self.assertEqual((created["kind"], created["code"]), ("ACQUISITION", "PC-0002"))
-        self.assertTrue(any("Substituir" in message for message in created["warnings"]))
+        self.assertEqual(created["warnings"], [])
+        # A aquisição substitui o material do SICRO pelo preço calculado.
+        substitution = self.budget.input_substitutions.get(sicro_code="M0104")
+        self.assertEqual((substitution.source, substitution.group, substitution.sicro_unit, substitution.code),
+                         ("ASPHALT", "MA", "t", "CT-MA-001"))
+        self.assertEqual(substitution.description, "CAP 50/70 (ANP + ICMS + PIS + COFINS)")
+        # Criar de novo não duplica.
+        self.create(kind="ACQUISITION", service_id=acquisition_service.pk, factor="1", budget_bdi_id=materials_bdi.pk)
+        self.assertEqual(self.budget.input_substitutions.filter(sicro_code="M0104").count(), 1)
 
         acquisition, rows = self.structure("PC-0002")
         self.assertEqual(acquisition.description, "Aquisição de CAP 50/70")
@@ -841,6 +849,22 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         response = self.create(kind="ACQUISITION")
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(self.structure("PC-0001")[0].description, "Aquisição de CAP 50/70")
+
+    def test_aquisicao_respeita_valor_de_insumo_e_cotacao(self):
+        from input_values.models import BudgetInputSubstitution, BudgetInputValue
+
+        BudgetInputValue.objects.create(budget=self.budget, code="M0104", value=D("10"))
+        created = self.create(kind="ACQUISITION").json()["created"]
+        self.assertIn("Valores de insumo", created["warnings"][0])
+        self.assertFalse(self.budget.input_substitutions.exists())
+
+        BudgetInputValue.objects.all().delete()
+        BudgetInputSubstitution.objects.create(
+            budget=self.budget, group="MA", source="QUOTATION", sicro_code="M0104", code="CT-MA-009",
+            description="CAP cotado", value=D("4000"),
+        )
+        created = self.create(kind="ACQUISITION").json()["created"]
+        self.assertIn("cotação (CT-MA-009)", created["warnings"][0])
 
     def test_criar_de_novo_atualiza_o_transporte_e_o_nome(self):
         from own_items.models import OwnItem

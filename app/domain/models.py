@@ -53,6 +53,10 @@ class InputValueInput:
         data = {"code": self.code, "value": str(self.value), "classification": self.classification or None}
         if self.own:
             data.update(own=True, group=self.group, unit=self.unit)
+        elif self.group and self.unit:
+            # Cotações: sem preço no SICRO da UF/data-base, o composition-engine
+            # usa o valor com este grupo e esta unidade.
+            data.update(group=self.group, unit=self.unit)
         if self.substitute_code:
             data.update(substitute_code=self.substitute_code, substitute_description=self.substitute_description)
         return data

@@ -10,12 +10,14 @@ orçamento, em qualquer nível da árvore e em qualquer data-base.
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 
 from app.domain.models import InputValueInput
 from input_values.models import BudgetInputSubstitution
 
 Group = BudgetInputSubstitution.Group
+logger = logging.getLogger(__name__)
 
 
 def substitutions(budget) -> list[BudgetInputSubstitution]:
@@ -38,6 +40,10 @@ def priced_substitutions(budget, issues: list[tuple[str, str]]) -> list[BudgetIn
     except PricebookError as exc:  # pricebook fora do ar: o cálculo segue com o SICRO
         prices = {}
         error = str(exc)
+    except Exception:  # noqa: BLE001 - um erro dos asfálticos não derruba o cálculo do orçamento
+        logger.exception("Preço dos materiais asfálticos do orçamento %s", budget.pk)
+        prices = {}
+        error = "erro no cálculo dos materiais asfálticos (veja o log do budget-engine)"
     else:
         error = None
     from anp.application import budget_links, substitution_description
@@ -85,6 +91,8 @@ def engine_values(rows: list[BudgetInputSubstitution]) -> list[InputValueInput]:
                     code=row.sicro_code,
                     value=value,
                     classification=classification,
+                    group=row.group,
+                    unit=row.sicro_unit or None,
                     substitute_code=row.code,
                     substitute_description=row.description,
                 )

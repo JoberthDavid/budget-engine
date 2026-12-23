@@ -23,6 +23,7 @@ Falhas dos serviços viram mensagens; a tela sai com o que foi possível.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -107,6 +108,9 @@ class AsphaltReport:
 def destination_uf(budget: Budget, config: AsphaltBudgetConfig) -> str:
     """UF da obra no grafo do ICMS: a da configuração ou, vazia, a do orçamento."""
     return (config.destination_uf or budget.source_file_uf or "").upper()
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_config(budget: Budget) -> AsphaltBudgetConfig:
@@ -460,6 +464,13 @@ def freight_values(budget: Budget) -> tuple[dict[str, Decimal], list[tuple[str, 
         report = cached_report(budget)
     except PricebookError as exc:
         return {}, [(row.freight_item.code, f"{row.freight_item.code}: frete sem preço ({exc}).") for row in records]
+    except Exception:  # noqa: BLE001 - um erro dos asfálticos não derruba o cálculo do orçamento
+        logger.exception("Frete dos materiais asfálticos do orçamento %s", budget.pk)
+        return {}, [
+            (row.freight_item.code, f"{row.freight_item.code}: frete sem preço (erro no cálculo dos materiais "
+                                    "asfálticos; veja o log do budget-engine).")
+            for row in records
+        ]
     linked = {item.material.code: item for item in report.materials}
     values: dict[str, Decimal] = {}
     issues: list[tuple[str, str]] = []
