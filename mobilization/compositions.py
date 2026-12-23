@@ -176,7 +176,7 @@ def sync(budget: Budget, report, *, user_id=None) -> Synced:
     messages: list[str] = []
     with transaction.atomic():
         record = (
-            MobilizationComposition.objects.select_for_update().filter(budget=budget)
+            MobilizationComposition.objects.select_for_update(of=("self",)).filter(budget=budget)
             .select_related("main", "service").first()
         )
         created = record is None

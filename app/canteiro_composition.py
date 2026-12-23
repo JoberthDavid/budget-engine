@@ -161,7 +161,7 @@ def create(budget: Budget, *, user_id=None) -> Created:
     messages: list[str] = []
     with transaction.atomic():
         record = (
-            CanteiroComposition.objects.select_for_update().filter(budget=budget)
+            CanteiroComposition.objects.select_for_update(of=("self",)).filter(budget=budget)
             .select_related("main", "cmcc_item", "service").first()
         )
         created = record is None
