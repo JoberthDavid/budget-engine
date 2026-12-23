@@ -318,12 +318,12 @@ def _compositions(summary: Sheet, analytic: Sheet, data: ReportData) -> None:
         summary.note("Sem o cálculo do orçamento não há composições a abrir.")
         return
 
-    analytic.title("Composições analíticas", "Marcha de cálculo de cada composição, como na tela da composição")
+    analytic.title("Composições de custo unitário", "Marcha de cálculo de cada composição, no padrão do SICRO (DNIT)")
     anchors: dict[tuple, int] = {}
     links: list[tuple] = []  # (célula, chave da auxiliar)
     for item in data.compositions:
-        anchors[item.key] = _analytic_block(analytic, item, links)
-    analytic.widths([14, 60, 9, 14, 12, 16, 16, 16])
+        anchors[item.key] = _analytic_block(analytic, item, links, data)
+    analytic.widths(ANALYTIC_WIDTHS)
 
     for cell, key in links:
         if key in anchors:
@@ -359,106 +359,215 @@ def _compositions(summary: Sheet, analytic: Sheet, data: ReportData) -> None:
     summary.widths([14, 60, 9, 11, 13, 9, 16, 16, 60])
 
 
-def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list) -> int:
-    anchor = sheet.row
-    title = f"{item.code} — {item.description}" if item.description else item.code
-    cell = sheet.ws.cell(sheet.row, 1, title)
-    cell.font = HEADING_FONT
+# Composição de custo unitário no padrão do DNIT (SICRO): uma tabela só,
+# com as seções A a F, os subtotais em cinza, o custo direto em azul e o
+# preço unitário em laranja.
+ANALYTIC_COLUMNS = [
+    Col("Código"), Col("Descrição"), Col("Unidade"), Col("Quantidade", "coef"), Col("Utilização", "fraction"),
+    Col("Custo produtivo (R$/h)", "money"), Col("Custo improdutivo (R$/h)", "money"),
+    Col("Preço unitário (R$)", "money"), Col("Custo total (R$)", "money"),
+]
+ANALYTIC_WIDTHS = [13, 58, 9, 13, 11, 15, 15, 15, 16]
+ANALYTIC_LAST = len(ANALYTIC_COLUMNS)
+SUBTOTAL_FILL = PatternFill("solid", fgColor="D9D9D9")
+DIRECT_FILL = PatternFill("solid", fgColor="BDD7EE")
+PRICE_FILL = PatternFill("solid", fgColor="F8CBAD")
+SECTION_FILL = PatternFill("solid", fgColor="EEF3F9")
+ONERADO_FONT = Font(bold=True, color="C00000", name="Aptos")
+SECTIONS = (
+    ("D", "Atividades auxiliares", ("AX",), "Custo unitário de atividades auxiliares"),
+    ("E", "Tempo fixo", ("TF",), "Custo unitário de tempo fixo"),
+    ("F", "Momento de transporte", ("LN", "RP", "PV", "FO"), "Custo unitário de transporte"),
+)
+
+
+def _month(value) -> str:
+    """'2023-07-01' → '07/2023'."""
+    text = str(value or "")
+    return f"{text[5:7]}/{text[:4]}" if len(text) >= 7 else text
+
+
+def _band(sheet: Sheet, label: str, value, *, fill, fmt: str = "money", font=BOLD) -> None:
+    """Linha de subtotal: rótulo na descrição, valor na última coluna, faixa na largura da tabela."""
+    row = sheet.row
+    for column in range(1, ANALYTIC_LAST + 1):
+        cell = sheet.ws.cell(row, column)
+        cell.fill = fill
+        cell.border = BODY_BORDER
+    label_cell = sheet.ws.cell(row, 2, label)
+    label_cell.font = font
+    value_cell = sheet.ws.cell(row, ANALYTIC_LAST, _value(value, fmt))
+    value_cell.font = font
+    value_cell.number_format = FORMATS[fmt]
+    value_cell.alignment = Alignment(horizontal="right")
     sheet.row += 1
+
+
+def _section(sheet: Sheet, letter: str, name: str) -> None:
+    for column in range(1, ANALYTIC_LAST + 1):
+        sheet.ws.cell(sheet.row, column).fill = SECTION_FILL
+    sheet.ws.cell(sheet.row, 1, letter).font = HEADING_FONT
+    sheet.ws.cell(sheet.row, 2, name.upper()).font = HEADING_FONT
+    sheet.row += 1
+
+
+def _lines(sheet: Sheet, rows: list[list]) -> int:
+    """Linhas de insumo nas colunas da tabela; devolve a primeira linha."""
+    first = sheet.row
+    for position, values in enumerate(rows):
+        sheet._row(ANALYTIC_COLUMNS, values, 1, fill=STRIPE_FILL if position % 2 else None)
+    return first
+
+
+def _prices(data: ReportData, item: CompositionSheet) -> list[dict]:
+    """Custo e preço da composição principal no cálculo do orçamento, um por BDI distinto."""
+    budget = (data.calculation or {}).get("budget") or {}
+    found: dict[tuple, dict] = {}
+    for service in budget.get("services") or []:
+        for composition in service.get("compositions") or []:
+            if composition.get("composition_id") != item.code:
+                continue
+            if str(composition.get("reference_base_date") or "")[:10] != item.reference_base_date[:10]:
+                continue
+            key = (str(composition.get("bdi_percent")), str(composition.get("unit_price")))
+            found.setdefault(key, composition)
+    return list(found.values())
+
+
+def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list, data: ReportData | None = None) -> int:
+    anchor = sheet.row
+    result = item.result or {}
+    costs = result.get("costs") or {}
+    production = costs.get("production")
+
+    # Cabeçalho: código, descrição, produção da equipe e unidade; data-base e regime.
+    for column in range(1, ANALYTIC_LAST + 1):
+        cell = sheet.ws.cell(anchor, column)
+        cell.fill = HEADER_FILL
+        cell.border = HEADER_BORDER
+    sheet.ws.cell(anchor, 1, item.code).font = HEADING_FONT
+    description = sheet.ws.cell(anchor, 2, item.description or "")
+    description.font = HEADING_FONT
+    description.alignment = Alignment(wrap_text=True, vertical="center")
+    sheet.ws.cell(anchor, 3, item.unit or "").font = BOLD
+    sheet.ws.cell(anchor, 6, "Produção da equipe").font = BOLD
+    produced = sheet.ws.cell(anchor, 8, _value(production, "qty"))
+    produced.number_format = FORMATS["qty"]
+    produced.font = BOLD
+    sheet.ws.cell(anchor, 9, f"{item.unit or ''}/h" if item.unit else "").font = BOLD
+    sheet.row += 1
+
     used = item.services if item.principal else item.parents
-    sheet.ws.cell(
-        sheet.row, 1,
-        f"{_composition_kind(item)} · unidade {item.unit or '—'} · data-base {item.reference_base_date}"
-        + (f" · usada em: {'; '.join(used)}" if used else ""),
-    ).font = MUTED
+    sheet.ws.cell(sheet.row, 1, _composition_kind(item)).font = MUTED
+    sheet.ws.cell(sheet.row, 2, f"Usada em: {'; '.join(used)}" if used else "").font = MUTED
+    sheet.ws.cell(sheet.row, 6, "Data-base").font = BOLD
+    sheet.ws.cell(sheet.row, 8, _month(item.reference_base_date)).font = BOLD
+    budget = data.budget if data is not None else None
+    regime = budget.get_type_system_display() if budget is not None and budget.type_system != "NA" else ""
+    sheet.ws.cell(sheet.row, 9, regime).font = ONERADO_FONT
     sheet.row += 1
     if item.result is None:
         sheet.note(f"Não calculada: {item.error}")
         sheet.blank()
+        sheet.ws.row_breaks.append(Break(id=sheet.row - 1))
         return anchor
 
-    result = item.result
-    costs = result.get("costs") or {}
     detail = result.get("detail") or {}
-    # Coluna A é a dos códigos (estreita): rótulo na B, valor na D.
-    sheet.pairs([("Produção da equipe", costs.get("production"), "qty")], label_column=2, value_column=4)
+    header = sheet.row
+    for index, column in enumerate(ANALYTIC_COLUMNS, start=1):
+        cell = sheet.ws.cell(header, index, column.header)
+        cell.font = BOLD
+        cell.fill = HEADER_FILL
+        cell.border = HEADER_BORDER
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    sheet.ws.row_dimensions[header].height = 44
+    sheet.row += 1
 
-    equipment = detail.get("equipment") or []
-    sheet.heading("A — Equipamentos")
-    sheet.table(
-        [Col("Código"), Col("Descrição"), Col("Unidade"), Col("Quantidade", "qty"), Col("Utilização", "fraction"),
-         Col("Produtivo (R$/h)", "money"), Col("Improdutivo (R$/h)", "money"), Col("Custo horário (R$)", "money")],
-        [[line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"), line.get("input_use"),
-          line.get("productive_value"), line.get("unproductive_value"), line.get("line_cost")] for line in equipment],
-        total=["", "Total equipamentos", "", None, None, None, None, costs.get("equipment_hourly_cost")],
-    )
-    labor = detail.get("labor") or []
-    sheet.heading("B — Mão de obra")
-    sheet.table(
-        [Col("Código"), Col("Descrição"), Col("Unidade"), Col("Quantidade", "qty"), Col("Salário-hora (R$)", "money"),
-         Col("Custo horário (R$)", "money")],
-        [[line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"), line.get("monetary_value"),
-          line.get("line_cost")] for line in labor],
-        total=["", "Total mão de obra", "", None, None, costs.get("labor_hourly_cost")],
-    )
-    sheet.pairs(
-        [
-            ("Custo horário de execução (R$)", costs.get("execution_hourly_cost"), "money"),
-            ("Custo unitário de execução (R$)", costs.get("execution_unit_cost"), "money"),
-            ("FIC", costs.get("fic_percentage"), "fraction"),
-            ("Custo do FIC (R$)", costs.get("fic_cost"), "money"),
-            ("FIT", costs.get("fit_percentage"), "fraction"),
-            ("Custo do FIT (R$)", costs.get("fit_cost"), "money"),
-            ("Custo unitário operacional (R$)", costs.get("operational_unit_cost"), "money"),
-        ],
-        label_column=2,
-        value_column=4,
-    )
-    materials = detail.get("materials") or []
-    sheet.heading("C — Materiais")
-    sheet.table(
-        [Col("Código"), Col("Descrição"), Col("Unidade"), Col("Quantidade", "coef"), Col("Preço unitário (R$)", "money"),
-         Col("Custo unitário (R$)", "money")],
-        [[line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"), line.get("monetary_value"),
-          line.get("line_cost")] for line in materials],
-        total=["", "Total materiais", "", None, None, costs.get("materials_cost")],
-    )
+    _section(sheet, "A", "Equipamentos")
+    _lines(sheet, [
+        [line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"), line.get("input_use"),
+         line.get("productive_value"), line.get("unproductive_value"), None, line.get("line_cost")]
+        for line in detail.get("equipment") or []
+    ])
+    _band(sheet, "Custo horário de equipamentos", costs.get("equipment_hourly_cost"), fill=SUBTOTAL_FILL)
+
+    _section(sheet, "B", "Mão de obra")
+    _lines(sheet, [
+        [line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"), None, None, None,
+         line.get("monetary_value"), line.get("line_cost")]
+        for line in detail.get("labor") or []
+    ])
+    _band(sheet, "Custo horário de mão de obra", costs.get("labor_hourly_cost"), fill=SUBTOTAL_FILL)
+    _band(sheet, "Custo horário de execução", costs.get("execution_hourly_cost"), fill=SUBTOTAL_FILL)
+    _band(sheet, "Custo unitário de execução", costs.get("execution_unit_cost"), fill=SUBTOTAL_FILL)
+    fic = number(costs.get("fic_percentage"))
+    _band(sheet, f"Custo do FIC ({_percent(fic)})", costs.get("fic_cost"), fill=SUBTOTAL_FILL)
+    fit = number(costs.get("fit_percentage"))
+    _band(sheet, f"Custo do FIT ({_percent(fit)})", costs.get("fit_cost"), fill=SUBTOTAL_FILL)
+
+    _section(sheet, "C", "Material")
+    _lines(sheet, [
+        [line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"), None, None, None,
+         line.get("monetary_value"), line.get("line_cost")]
+        for line in detail.get("materials") or []
+    ])
+    _band(sheet, "Custo unitário de material", costs.get("materials_cost"), fill=SUBTOTAL_FILL)
 
     references = detail.get("composition_references") or []
-    groups: dict[str, list] = {}
-    for line in references:
-        groups.setdefault(str(line.get("group") or ""), []).append(line)
-    for letter, (group, lines) in zip("DEFGHIJ", groups.items()):
-        sheet.heading(f"{letter} — {REFERENCE_GROUPS.get(group, group or 'Composições')}")
-        first = sheet.row + 1
-        sheet.table(
-            [Col("Código"), Col("Descrição"), Col("Unidade"), Col("Quantidade", "coef"),
-             Col("Custo unitário (R$)", "money"), Col("Custo (R$)", "money")],
-            [[line.get("code"), line.get("description"), line.get("unit"), line.get("quantity"),
-              line.get("child_unit_cost"), line.get("line_cost")] for line in lines],
-            total=["", "Total", "", None, None, sum((number(line.get("line_cost")) or Decimal("0")) for line in lines)],
-        )
+    for letter, name, groups, total_label in SECTIONS:
+        lines = [line for line in references if str(line.get("group") or "") in groups]
+        if not lines:
+            continue
+        _section(sheet, letter, name)
+        first = _lines(sheet, [
+            [line.get("code"),
+             line.get("description") if len(groups) == 1 else
+             f"{line.get('description') or ''} ({REFERENCE_GROUPS.get(str(line.get('group')), '')})",
+             line.get("unit"), line.get("quantity"), None, None, None, line.get("child_unit_cost"),
+             line.get("line_cost")]
+            for line in lines
+        ])
         for offset, line in enumerate(lines):
             links.append((sheet.ws.cell(first + offset, 1), (str(line.get("code")), item.reference_base_date, Decimal("0"))))
+        _band(
+            sheet, total_label, sum((number(line.get("line_cost")) or Decimal("0")) for line in lines),
+            fill=SUBTOTAL_FILL,
+        )
 
-    total = sheet.ws.cell(sheet.row, 2, "Custo unitário total (R$)")
-    total.font = BOLD
-    total.fill = GRAND_TOTAL_FILL
-    total.border = TOTAL_BORDER
-    value = sheet.ws.cell(sheet.row, 4, _value(result.get("unit_cost"), "money"))
-    value.number_format = FORMATS["money"]
-    value.font = BOLD
-    value.fill = GRAND_TOTAL_FILL
-    value.border = TOTAL_BORDER
-    value.alignment = Alignment(horizontal="right")
-    sheet.row += 1
+    _band(sheet, "Custo unitário direto total", result.get("unit_cost"), fill=DIRECT_FILL)
+    if item.principal and data is not None:
+        for price in _prices(data, item):
+            transport = number(price.get("transport_unit_cost")) or Decimal("0")
+            if transport:
+                _band(sheet, "Transporte dos materiais até a obra (fora da composição)", transport,
+                      fill=SUBTOTAL_FILL)
+                _band(sheet, "Custo unitário com transporte", price.get("unit_cost"), fill=DIRECT_FILL)
+            bdi = number(price.get("bdi_percent"))
+            unit_cost = number(price.get("unit_cost")) or Decimal("0")
+            unit_price = number(price.get("unit_price")) or Decimal("0")
+            if bdi is None:
+                _band(sheet, "Sem BDI: o preço é o custo direto", unit_price, fill=PRICE_FILL)
+                continue
+            _band(sheet, f"Custo do BDI ({_percent(bdi / 100)})", unit_price - unit_cost, fill=PatternFill())
+            _band(sheet, "Preço unitário", unit_price, fill=PRICE_FILL)
     applied = [*(result.get("input_values_applied") or []), *(result.get("compositions_applied") or [])]
     if applied:
-        sheet.note(f"Com valor ou estrutura do orçamento no lugar do SICRO: {', '.join(applied)}")
+        # Na coluna da descrição (a A é estreita).
+        note = sheet.ws.cell(sheet.row, 2, f"Com valor ou estrutura do orçamento no lugar do SICRO: {', '.join(applied)}")
+        note.font = MUTED
+        note.alignment = Alignment(wrap_text=True, vertical="top")
+        sheet.row += 1
     sheet.blank(2)
     # Impressão: uma composição por página.
     sheet.ws.row_breaks.append(Break(id=sheet.row - 1))
     return anchor
+
+
+def _percent(fraction) -> str:
+    """Fração (0,15) → '15,00 %'."""
+    if fraction is None or not isinstance(fraction, Decimal):
+        return "—"
+    return f"{fraction * 100:,.2f} %".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def _bdi(sheet: Sheet, data: ReportData) -> None:

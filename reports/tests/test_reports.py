@@ -187,17 +187,40 @@ class ReportAPITests(ReportBase):
         first = listing.cell(codes.index("P1") + 1, 1)
         self.assertTrue(first.hyperlink.location.startswith("'Analíticas'!A"))
         anchor = int(first.hyperlink.location.rsplit("A", 1)[1])
-        self.assertEqual(book["Analíticas"].cell(anchor, 1).value, "P1 — SICRO P1")
+        sheet = book["Analíticas"]
+        self.assertEqual((sheet.cell(anchor, 1).value, sheet.cell(anchor, 2).value), ("P1", "SICRO P1"))
         # Na marcha da P1, a linha da auxiliar A1 leva à A1.
-        links = [cell.hyperlink.location for row in book["Analíticas"].iter_rows() for cell in row if cell.hyperlink]
-        targets = {book["Analíticas"].cell(int(link.rsplit("A", 1)[1]), 1).value for link in links}
-        self.assertEqual(targets, {"A1 — Auxiliar A1", "T1 — Auxiliar T1", "A2 — Auxiliar A2"})
+        links = [cell.hyperlink.location for row in sheet.iter_rows() for cell in row if cell.hyperlink]
+        targets = {sheet.cell(int(link.rsplit("A", 1)[1]), 1).value for link in links}
+        self.assertEqual(targets, {"A1", "T1", "A2"})
 
-        analytic = [row[0] for row in book["Analíticas"].iter_rows(values_only=True)]
-        self.assertIn("P1 — SICRO P1", analytic)
-        self.assertIn("A2 — Auxiliar A2", analytic)
-        self.assertIn("D — Atividades auxiliares", analytic)
-        self.assertIn("E — Tempo fixo", analytic)
+        # Padrão do DNIT: uma tabela por composição, seções A a F, subtotais
+        # em cinza, custo direto em azul e preço unitário em laranja.
+        labels = {}
+        for row in range(anchor, sheet.max_row + 1):
+            label = sheet.cell(row, 2).value
+            if sheet.cell(row, 1).value == "P2":
+                break
+            labels.setdefault(label, row)
+        self.assertEqual(sheet.cell(anchor + 1, 8).value, "07/2023")
+        self.assertEqual(sheet.cell(anchor + 1, 9).value, "Onerado")
+        self.assertEqual(sheet.cell(anchor + 2, 9).value, "Custo total (R$)")
+        for label in ("EQUIPAMENTOS", "MÃO DE OBRA", "MATERIAL", "ATIVIDADES AUXILIARES", "TEMPO FIXO",
+                      "Custo horário de equipamentos", "Custo unitário de execução", "Custo unitário de material",
+                      "Custo unitário de atividades auxiliares", "Custo unitário de tempo fixo"):
+            self.assertIn(label, labels)
+        self.assertIn("Custo do FIC (1,00 %)", labels)
+        direct = labels["Custo unitário direto total"]
+        self.assertEqual(Decimal(str(sheet.cell(direct, 9).value)), Decimal("10.00"))
+        self.assertTrue(sheet.cell(direct, 9).fill.fgColor.rgb.endswith("BDD7EE"))
+        self.assertTrue(sheet.cell(labels["Custo horário de equipamentos"], 1).fill.fgColor.rgb.endswith("D9D9D9"))
+        self.assertEqual(Decimal(str(sheet.cell(labels["Custo horário de equipamentos"], 9).value)), Decimal("5"))
+        price = next(label for label in labels if str(label).startswith(("Preço unitário", "Sem BDI")))
+        self.assertTrue(sheet.cell(labels[price], 9).fill.fgColor.rgb.endswith("F8CBAD"))
+
+        auxiliary = [row[0] for row in sheet.iter_rows(values_only=True)]
+        self.assertIn("A2", auxiliary)
+        self.assertIn("Auxiliar", auxiliary)
 
     def test_configuracao_de_impressao(self):
         report = self.generate(["compositions", "bdi"])
