@@ -22,7 +22,8 @@ erDiagram
 | `feat` | Fixed 0.03 for road maintenance |
 | `k2` | Fixed 1.11 for road maintenance |
 | `segment_length_km` | Property: sum of final_km - initial_km from complete budget domains; otherwise manual fallback |
-| `cp` | Property: segment_length_km / 100; values can be below or above 1 |
+| `manual_cp` | Cp informed by the user; null = segment_length_km / 100 |
+| `cp` | Property: manual_cp or segment_length_km / 100; values can be below or above 1 |
 | `duration_months` | Property reading budget schedule duration; not copied into Canteiro |
 | `covered_area_m2` | Property summing installation quantity × unit area |
 | `land_area_m2` | Property covered_area_m2 / covered_land_ratio |
@@ -41,7 +42,8 @@ Manual de Custos de Infraestrutura de Transportes, Vol. 06, 3.6.4 (canteiro de o
 
 - P: prazo da obra (meses), do cronograma do orçamento ou dos planos;
 - n: vida útil do contêiner, `container_life_months` (120 = 10 anos);
-- k2 = 1,11; FEAT = 3%; AT = AC / 0,5; Cp = extensão / 100 km;
+- k2 = 1,11; FEAT = 3%; AT = AC / 0,5;
+- Cp: o informado na tela (`manual_cp`) ou, sem ele, extensão / 100 km (`cp_source` = `MANUAL` ou `EXTENSION`);
 - QCi e CCi: quantidade e preço SICRO de cada contêiner (o preço vem do cálculo do orçamento, com as substituições de insumo);
 - CMCC: Custo Médio da Construção Civil por m² da UF, digitado na tela (`cmcc`, com `cmcc_source`).
 
@@ -52,7 +54,7 @@ Manual de Custos de Infraestrutura de Transportes, Vol. 06, 3.6.4 (canteiro de o
 
 Na primeira vez a composição entra num serviço novo `CAN` (quantidade 1, un) com fator 1, o BDI do orçamento quando há um só e, havendo planos de trabalho, medição direta de 1 no primeiro plano independente. Criar de novo refaz os itens e o preço do CMCC; fator, BDI e quantidades ficam como o usuário deixou. Sem prazo, sem Cp, sem instalação com quantidade ou sem CMCC: 400 com o que falta (o GET traz a lista em `composition.missing`). Orçamento finalizado: 409.
 
-Conferência: a planilha do DNIT da BR-060/GO (abr/26; P = 24, Cp = 2,265, CMCC = 2.016,41) dá CCC = 493.899,74; `app/tests/test_canteiro_composition.py` reproduz esse valor.
+Conferência: a planilha do DNIT da BR-060/GO (abr/26; P = 24, Cp informado = 2,265, CMCC = 2.016,41) dá CCC = 493.899,74; `app/tests/test_canteiro_composition.py` reproduz esse valor.
 
 ## API
 

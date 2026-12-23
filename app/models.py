@@ -600,6 +600,8 @@ class Canteiro(models.Model):
     # contêiner (n, 10 anos) e o Custo Médio da Construção Civil por m²
     # (CMCC) da UF, informado pelo usuário com a fonte.
     container_life_months = models.PositiveSmallIntegerField(default=120)
+    # Cp informado pelo usuário; nulo = extensão do segmento / 100 km.
+    manual_cp = models.DecimalField(max_digits=8, decimal_places=4, null=True, blank=True)
     cmcc = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     cmcc_source = models.CharField(max_length=200, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -632,7 +634,16 @@ class Canteiro(models.Model):
         return "MANUAL" if self.manual_segment_length_km is not None else None
 
     @property
+    def cp_source(self):
+        """MANUAL (informado), EXTENSION (extensão / 100 km) ou None."""
+        if self.manual_cp is not None:
+            return "MANUAL"
+        return "EXTENSION" if self.segment_length_km is not None else None
+
+    @property
     def cp(self):
+        if self.manual_cp is not None:
+            return self.manual_cp
         length = self.segment_length_km
         if length is None:
             return None

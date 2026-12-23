@@ -58,7 +58,7 @@ def problems(canteiro: Canteiro) -> list[str]:
     if canteiro.duration_months is None:
         missing.append("o prazo da obra (P): configure o cronograma do orçamento")
     if canteiro.cp is None:
-        missing.append("a extensão do segmento (Cp)")
+        missing.append("o Cp: informe a extensão do segmento ou o próprio Cp")
     if not any(row.quantity for row in canteiro.installations.all()):
         missing.append("ao menos uma instalação com quantidade")
     if not canteiro.cmcc:

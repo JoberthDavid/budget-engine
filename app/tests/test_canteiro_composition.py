@@ -114,6 +114,16 @@ class CanteiroCompositionTests(TestCase):
         self.assertEqual((composition.composition_id, composition.factor), (record.main.code, D("1")))
         self.assertEqual(response.data["composition"]["code"], record.main.code)
 
+    def test_cp_informado_prevalece_sobre_a_extensao(self):
+        saved = self.save(manual_segment_length_km="109.2", manual_cp="2.265").data
+        self.assertEqual((saved["cp"], saved["cp_source"]), (D("2.2650"), "MANUAL"))
+        self.assertEqual(self.create().status_code, 201)
+        record = CanteiroComposition.objects.get(budget=self.budget)
+        self.assertEqual(record.main.composition_items.get(code="M0066").quantity, D("0.5028300"))
+        # Sem o Cp informado, volta a extensão / 100.
+        cleared = self.save(manual_segment_length_km="109.2", manual_cp=None).data
+        self.assertEqual((cleared["cp"], cleared["cp_source"]), (D("1.092"), "EXTENSION"))
+
     def test_criar_de_novo_atualiza(self):
         self.save()
         self.assertEqual(self.create().status_code, 201)

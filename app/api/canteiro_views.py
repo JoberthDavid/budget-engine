@@ -46,6 +46,9 @@ class CanteiroInputSerializer(serializers.Serializer):
     )
     cmcc_source = serializers.CharField(max_length=200, required=False, allow_blank=True)
     container_life_months = serializers.IntegerField(min_value=1, max_value=600, required=False)
+    manual_cp = serializers.DecimalField(
+        max_digits=8, decimal_places=4, min_value=Decimal("0.0001"), required=False, allow_null=True,
+    )
 
     def validate_installations(self, rows):
         seen = set()
@@ -85,6 +88,8 @@ def _payload(canteiro):
         "segment_length_source": canteiro.segment_length_source,
         "manual_segment_length_km": canteiro.manual_segment_length_km,
         "cp": canteiro.cp,
+        "cp_source": canteiro.cp_source,
+        "manual_cp": canteiro.manual_cp,
         "duration_months": canteiro.duration_months,
         "covered_land_ratio": canteiro.covered_land_ratio,
         "feat": canteiro.feat,
@@ -197,7 +202,7 @@ def budget_canteiro(request, budget_id):
 
     with transaction.atomic():
         canteiro.manual_segment_length_km = manual_length
-        for name in ("cmcc", "cmcc_source", "container_life_months"):
+        for name in ("cmcc", "cmcc_source", "container_life_months", "manual_cp"):
             if name in data:
                 setattr(canteiro, name, data[name])
         canteiro.save()
