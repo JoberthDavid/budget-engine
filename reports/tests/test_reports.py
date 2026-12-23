@@ -11,7 +11,7 @@ from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
 from app.application.calculate_budget import CalculateBudget
-from app.models import Budget, BudgetComposition, BudgetService, Project
+from app.models import Budget, BudgetComposition, BudgetService, BudgetServiceGroup, Project
 from app.ports.composition_calculator import CalculatedComposition
 from bdi.models import BDI, BDIMethod, BudgetBDI
 from reports import collect
@@ -173,13 +173,13 @@ class ReportAPITests(ReportBase):
 
         book = self.workbook(report["id"])
         self.assertEqual(book.sheetnames, ["Resumo", "Orçamento", "Composições", "Analíticas", "BDI"])
-        summary = [row for row in book["Resumo"].iter_rows(values_only=True)]
+        summary = [row[:2] for row in book["Resumo"].iter_rows(values_only=True)]
         self.assertIn(("Projeto", "PRJ-1 — Projeto"), summary)
 
         budget_rows = list(book["Orçamento"].iter_rows(values_only=True))
-        totals = [row for row in budget_rows if row[2] == "Total"]
+        totals = [row for row in budget_rows if row[0] == "Total Geral"]
         # S1: 10 × (100 + 50) + S2: 2 × 100
-        self.assertEqual(Decimal(str(totals[0][9])), Decimal("1700"))
+        self.assertEqual(Decimal(str(totals[0][10])), Decimal("1700"))
 
         listing = book["Composições"]
         codes = [listing.cell(row, 1).value for row in range(1, listing.max_row + 1)]
@@ -222,6 +222,29 @@ class ReportAPITests(ReportBase):
         self.assertIn("A2", auxiliary)
         self.assertIn("Auxiliar", auxiliary)
 
+    def test_orcamento_por_grupo_no_padrao_do_dnit(self):
+        group = BudgetServiceGroup.objects.create(budget=self.budget, code="01", description="Pavimentação")
+        BudgetService.objects.filter(budget=self.budget, code="S2").update(group=group)
+        book = self.workbook(self.generate([])["id"])
+        rows = [row for row in book["Orçamento"].iter_rows(values_only=True)]
+        firsts = [row[0] for row in rows]
+        # Grupos na ordem do orçamento; "Sem grupo" no fim; total de cada grupo e geral.
+        self.assertLess(firsts.index("01 - Pavimentação"), firsts.index("Sem grupo"))
+        group_total = rows[firsts.index("01 - Pavimentação Total")]
+        self.assertEqual(Decimal(str(group_total[10])), Decimal("200"))
+        self.assertEqual(Decimal(str(rows[firsts.index("Sem grupo Total")][10])), Decimal("1500"))
+        self.assertEqual(Decimal(str(rows[firsts.index("Total Geral")][10])), Decimal("1700"))
+        # S1 tem duas composições: abertas abaixo do serviço.
+        items = [row[1] for row in rows]
+        self.assertIn("1.1", items)
+        self.assertIn("1.2", items)
+
+        summary = [row for row in book["Resumo"].iter_rows(values_only=True)]
+        resumo = {row[0]: row for row in summary if row[0] in {"01 - Pavimentação", "Sem grupo", "Total Geral"}}
+        self.assertEqual(Decimal(str(resumo["01 - Pavimentação"][2])), Decimal("200"))
+        self.assertAlmostEqual(float(resumo["01 - Pavimentação"][3]), 200 / 1700)
+        self.assertEqual(Decimal(str(resumo["Total Geral"][2])), Decimal("1700"))
+
     def test_configuracao_de_impressao(self):
         report = self.generate(["compositions", "bdi"])
         book = self.workbook(report["id"])
@@ -238,13 +261,14 @@ class ReportAPITests(ReportBase):
             self.assertEqual(ws.sheet_view.zoomScale, 90)
             self.assertIn("Data-base 07/2023", ws["A3"].value or "")
         budget_sheet = book["Orçamento"]
-        self.assertEqual(budget_sheet["A5"].value, "Item")
+        self.assertEqual(budget_sheet["A5"].value, "Grupo")
         self.assertTrue(budget_sheet["A5"].fill.fgColor.rgb.endswith("D9E5F4"))
-        self.assertEqual(budget_sheet["A6"].alignment.horizontal, "left")
-        self.assertEqual(budget_sheet["F6"].alignment.horizontal, "right")
-        self.assertTrue(budget_sheet["A11"].fill.fgColor.rgb.endswith("D9E5F4"))
+        self.assertEqual(budget_sheet["D6"].alignment.horizontal, "left")
+        self.assertEqual(budget_sheet["G6"].alignment.horizontal, "right")
+        grand = [row[0].row for row in budget_sheet.iter_rows() if row[0].value == "Total Geral"][0]
+        self.assertTrue(budget_sheet.cell(grand, 1).fill.fgColor.rgb.endswith("D9E5F4"))
         # Cabeçalho da tabela repetido em cada página.
-        header = [row[0].row for row in book["Orçamento"].iter_rows() if row[0].value == "Item"][0]
+        header = [row[0].row for row in book["Orçamento"].iter_rows() if row[0].value == "Grupo"][0]
         self.assertEqual(book["Orçamento"].print_title_rows, f"${header}:${header}")
         # Uma composição por página nas Analíticas.
         self.assertEqual(len(book["Analíticas"].row_breaks.brk), 5)

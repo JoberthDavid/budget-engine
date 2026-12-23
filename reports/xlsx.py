@@ -185,18 +185,24 @@ def _link(cell, sheet_title: str, row: int) -> None:
     cell.font = LINK
 
 
-def _issues(sheet: Sheet, issues) -> None:
+def _issues(sheet: Sheet, issues, first_column: int = 1) -> None:
+    """`first_column`: a coluna da severidade; a mensagem vai na seguinte,
+    que deve ser a mais larga da aba."""
     if not issues:
         return
-    sheet.heading("Avisos do cálculo")
+    if first_column == 1:
+        sheet.heading("Avisos do cálculo")
+    else:
+        sheet.ws.cell(sheet.row, first_column + 1, "Avisos do cálculo").font = HEADING_FONT
+        sheet.row += 1
     sheet.table(
-        # A mensagem na coluna B, a mais larga em quase todas as abas; o
-        # código e o item técnico ficam de fora (a mensagem já os nomeia).
+        # O código e o item técnico ficam de fora (a mensagem já os nomeia).
         [Col("Severidade"), Col("Mensagem")],
         [
             [issue.get("severity"), issue.get("message")]
             for issue in issues
         ],
+        first_column=first_column,
     )
 
 
@@ -240,6 +246,8 @@ def _summary(sheet: Sheet, data: ReportData) -> None:
                 ("Composições abertas", len(data.compositions) if "compositions" in data.sections else None, "int"),
             ]
         )
+        if totals:
+            _summary_groups(sheet, data, totals)
     sheet.heading("Abas")
     for name in data.sections:
         sheet.ws.cell(sheet.row, 1, SECTION_LABELS[name])
@@ -254,53 +262,155 @@ def _summary(sheet: Sheet, data: ReportData) -> None:
     sheet.widths([28, 60, 16, 16])
 
 
+GROUP_TOTAL_BORDER = Border(top=Side(style="thin", color="94A3B8"), bottom=Side(style="thin", color="94A3B8"))
+NO_GROUP = "Sem grupo"
+
+
+def _service_groups(data: ReportData) -> tuple[dict[int, str], list[str]]:
+    """Grupo de cada serviço ("01 - Descrição") e a ordem dos grupos."""
+    groups = list(data.budget.service_groups.all())
+    names = {group.pk: f"{group.code} - {group.description}" for group in groups}
+    by_service = {
+        pk: names.get(group_id, NO_GROUP)
+        for pk, group_id in data.budget.services.values_list("pk", "group_id")
+    }
+    return by_service, [names[group.pk] for group in groups]
+
+
+def _grouped(data: ReportData, budget: dict) -> dict[str, list[dict]]:
+    """Serviços calculados por grupo, na ordem dos grupos; "Sem grupo" no fim."""
+    group_of, order = _service_groups(data)
+    grouped: dict[str, list[dict]] = {}
+    for service in budget.get("services") or []:
+        pk = int(service["id"]) if str(service.get("id", "")).isdigit() else None
+        grouped.setdefault(group_of.get(pk, NO_GROUP), []).append(service)
+    names = [name for name in order if name in grouped] + [name for name in grouped if name not in order]
+    return {name: grouped[name] for name in names}
+
+
+def _total(services: list[dict], key: str) -> Decimal:
+    return sum((number(service.get(key)) or Decimal("0") for service in services), Decimal("0"))
+
+
+def _shows_compositions(service: dict) -> bool:
+    """Abre as composições do serviço só quando não são a própria linha do
+    serviço (mais de uma, outro código ou fator diferente de 1)."""
+    compositions = service.get("compositions") or []
+    if len(compositions) != 1:
+        return bool(compositions)
+    only = compositions[0]
+    return str(only.get("composition_id")) != str(service.get("code")) or number(only.get("factor")) != 1
+
+
+def _summary_groups(sheet: Sheet, data: ReportData, budget: dict) -> None:
+    """Resumo do orçamento por grupo de serviço (padrão do DNIT)."""
+    grouped = _grouped(data, budget)
+    total = number(budget.get("total_price")) or _total(
+        [service for services in grouped.values() for service in services], "total_price")
+    sheet.heading("Resumo por grupo")
+    rows = []
+    for name, services in grouped.items():
+        price = _total(services, "total_price")
+        rows.append([name, _total(services, "total_cost"), price, price / total if total else None])
+    sheet.table(
+        [Col("Grupo"), Col("Custo total (R$)", "money"), Col("Preço total (R$)", "money"),
+         Col("% do preço total", "fraction")],
+        rows,
+        total=["Total Geral", budget.get("total_cost"), budget.get("total_price"), Decimal("1") if total else None],
+    )
+
+
 def _spreadsheet(sheet: Sheet, data: ReportData) -> None:
-    sheet.title("Orçamento", "Serviços e composições com custo, BDI e preço")
+    """Planilha de preços por grupo de serviço, no padrão do DNIT: grupo na
+    primeira coluna, total de cada grupo e total geral."""
+    sheet.title("Orçamento", "Planilha de preços unitários por grupo de serviço")
     if data.calculation is None:
         sheet.note(f"O orçamento não foi calculado: {data.calculation_error}")
         return
     budget = data.calculation.get("budget")
-    columns = [
-        Col("Item"), Col("Código"), Col("Descrição"), Col("Unidade"), Col("Data-base ref."),
-        Col("Quantidade / fator", "qty"), Col("Custo unitário (R$)", "money"), Col("BDI (%)", "pct"),
-        Col("Preço unitário (R$)", "money"), Col("Custo total (R$)", "money"), Col("Preço total (R$)", "money"),
-    ]
     if budget is None:
         sheet.note("O cálculo não trouxe resultado (ver avisos).")
         _issues(sheet, data.calculation.get("issues"))
         return
+    columns = [
+        Col("Grupo"), Col("Item"), Col("Código"), Col("Descrição"), Col("Unidade"), Col("Data-base ref."),
+        Col("Quantidade", "qty"), Col("Custo unitário (R$)", "money"), Col("BDI (%)", "pct"),
+        Col("Preço unitário (R$)", "money"), Col("Custo total (R$)", "money"), Col("Preço total (R$)", "money"),
+    ]
     labels = dict(data.budget.services.values_list("pk", "label"))
-    rows, fills = [], {}
-    for position, service in enumerate(budget.get("services") or [], start=1):
-        item = str(labels.get(int(service["id"]), position)) if str(service.get("id", "")).isdigit() else str(position)
-        fills[len(rows)] = SERVICE_FILL
-        rows.append([
-            item, service.get("code"), service.get("description"), service.get("unit"), None,
-            service.get("quantity"), service.get("unit_cost"), None, service.get("unit_price"),
-            service.get("total_cost"), service.get("total_price"),
-        ])
-        for index, composition in enumerate(service.get("compositions") or [], start=1):
-            rows.append([
-                f"{item}.{index}", composition.get("composition_id"), "", "",
-                composition.get("reference_base_date"), composition.get("factor"), composition.get("unit_cost"),
-                composition.get("bdi_percent"), composition.get("unit_price"), composition.get("total_cost"),
-                composition.get("total_price"),
-            ])
     described = {item.code: item for item in data.compositions if item.principal}
-    for row in rows:
-        if row[2] == "" and row[1] in described:
-            row[2] = described[row[1]].description
-            row[3] = described[row[1]].unit
-    header = sheet.table(
-        columns,
-        rows,
-        fills=fills,
-        total=["", "", "Total", "", "", None, None, None, None, budget.get("total_cost"), budget.get("total_price")],
-    )
-    sheet.repeat_header(header, 3)
-    sheet.note("Linhas sombreadas: serviços. Abaixo de cada serviço, as composições (quantidade = fator).")
-    _issues(sheet, data.calculation.get("issues"))
-    sheet.widths([8, 14, 60, 9, 13, 16, 16, 10, 16, 18, 18])
+    grouped = _grouped(data, budget)
+    names = list(grouped)
+
+    header = sheet.row
+    for index, column in enumerate(columns, start=1):
+        cell = sheet.ws.cell(header, index, column.header)
+        cell.font = BOLD
+        cell.fill = HEADER_FILL
+        cell.border = HEADER_BORDER
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    sheet.ws.row_dimensions[header].height = 30
+    sheet.row += 1
+
+    composition_font = Font(size=9, italic=True, color="475569", name="Aptos")
+    position = 0
+    for name in names:
+        first = True
+        for service in grouped[name]:
+            position += 1
+            pk = int(service["id"]) if str(service.get("id", "")).isdigit() else None
+            item = str(labels.get(pk) or position)
+            sheet._row(columns, [
+                name if first else None, item, service.get("code"), service.get("description"), service.get("unit"),
+                None, service.get("quantity"), service.get("unit_cost"), None, service.get("unit_price"),
+                service.get("total_cost"), service.get("total_price"),
+            ], 1)
+            if first:
+                sheet.ws.cell(sheet.row - 1, 1).font = BOLD
+            first = False
+            if not _shows_compositions(service):
+                continue
+            for index, composition in enumerate(service.get("compositions") or [], start=1):
+                code = composition.get("composition_id")
+                known = described.get(code)
+                sheet._row(columns, [
+                    None, f"{item}.{index}", code, known.description if known else "", known.unit if known else "",
+                    composition.get("reference_base_date"), composition.get("factor"), composition.get("unit_cost"),
+                    composition.get("bdi_percent"), composition.get("unit_price"), composition.get("total_cost"),
+                    composition.get("total_price"),
+                ], 1)
+                for column in range(2, len(columns) + 1):
+                    sheet.ws.cell(sheet.row - 1, column).font = composition_font
+        _group_total(sheet, len(columns), f"{name} Total", _total(grouped[name], "total_cost"),
+                     _total(grouped[name], "total_price"), fill=None)
+        sheet.blank()
+    _group_total(sheet, len(columns), "Total Geral", budget.get("total_cost"), budget.get("total_price"),
+                 fill=GRAND_TOTAL_FILL)
+    sheet.blank()
+    sheet.repeat_header(header, 4)
+    note = sheet.ws.cell(sheet.row, 4, "Abaixo do serviço, em itálico, as composições que o formam "
+                         "(quantidade = fator), quando não são a própria linha do serviço.")
+    note.font = MUTED
+    note.alignment = Alignment(wrap_text=True, vertical="top")
+    sheet.row += 2
+    _issues(sheet, data.calculation.get("issues"), first_column=3)
+    sheet.widths([30, 7, 13, 60, 9, 12, 14, 15, 9, 15, 17, 17])
+
+
+def _group_total(sheet: Sheet, width: int, label: str, cost, price, *, fill) -> None:
+    row = sheet.row
+    for column in range(1, width + 1):
+        cell = sheet.ws.cell(row, column)
+        cell.border = TOTAL_BORDER if fill is not None else GROUP_TOTAL_BORDER
+        cell.font = BOLD
+        if fill is not None:
+            cell.fill = fill
+    sheet.ws.cell(row, 1, label)
+    for column, value in ((width - 1, cost), (width, price)):
+        cell = sheet.ws.cell(row, column, _value(value, "money"))
+        cell.number_format = FORMATS["money"]
+        cell.alignment = Alignment(horizontal="right")
+    sheet.row += 1
 
 
 def _composition_kind(item: CompositionSheet) -> str:
