@@ -567,7 +567,7 @@ class AsphaltSubstitutionTests(AsphaltBase):
         row = response.json()
         self.assertEqual(
             (row["source"], row["code"], row["description"], row["sicro_unit"], row["value"]),
-            ("ASPHALT", "CT-MA-001", "Cimento asfáltico CAP 50/70 (ANP + ICMS)", "t", None),
+            ("ASPHALT", "CT-MA-001", "CAP 50/70 (ANP + ICMS + PIS + COFINS)", "t", None),
         )
         cap = self.client.get(self.url()).json()["materials"][0]
         self.assertEqual(cap["substitution"]["code"], "CT-MA-001")
@@ -575,11 +575,21 @@ class AsphaltSubstitutionTests(AsphaltBase):
         self.assertEqual(
             self.values()["M0104"],
             {"code": "M0104", "value": "4338.9831", "classification": None,
-             "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
+             "substitute_code": "CT-MA-001", "substitute_description": "CAP 50/70 (ANP + ICMS + PIS + COFINS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
         self.asphalt.prices_table["GO"][CAP_ANP] = AnpPrice(month("2023-07"), D("3320"), "GO")
         self.assertEqual(self.values()["M0104"]["value"], "4501.6949")
+
+        # Vínculo trocado: a descrição segue o produto da ANP (gravada e no cálculo).
+        from anp.application import sync_substitution_descriptions
+        from input_values.models import BudgetInputSubstitution
+
+        self.budget.anp_materials.filter(sicro_code="M0104").update(anp_product_name="CAP 30/45")
+        self.assertEqual(self.values()["M0104"]["substitute_description"], "CAP 30/45 (ANP + ICMS + PIS + COFINS)")
+        sync_substitution_descriptions(self.budget)
+        self.assertEqual(BudgetInputSubstitution.objects.get(pk=row["id"]).description,
+                         "CAP 30/45 (ANP + ICMS + PIS + COFINS)")
 
         # O valor não se altera à mão.
         response = self.client.patch(f"/input-substitutions/{row['id']}", {"value": "1"}, format="json")
@@ -595,6 +605,20 @@ class AsphaltSubstitutionTests(AsphaltBase):
         result = budget_engine_values(Budget.objects.get(pk=self.budget.pk))
         self.assertNotIn("M0104", [item.code for item in result.values])
         self.assertTrue(any("M0104: sem preço calculado" in message for _, message in result.issues))
+
+    def test_migracao_poe_a_descricao_da_anp(self):
+        import importlib
+
+        from django.apps import apps
+
+        from input_values.models import BudgetInputSubstitution
+
+        row = BudgetInputSubstitution.objects.get(pk=self.substitute().json()["id"])
+        BudgetInputSubstitution.objects.filter(pk=row.pk).update(description="Cimento asfáltico CAP 50/70 (ANP + ICMS)")
+        module = importlib.import_module("input_values.migrations.0006_descricao_anp_na_substituicao")
+        module.anp_descriptions(apps, None)
+        row.refresh_from_db()
+        self.assertEqual(row.description, "CAP 50/70 (ANP + ICMS + PIS + COFINS)")
 
     def test_validacoes(self):
         self.assertEqual(self.substitute(sicro_code="M9999").status_code, 400)

@@ -3,7 +3,7 @@
 GET    budgets/<id>/input-substitutions        lista (?group=EQ|MA|MO|AX)
 POST   budgets/<id>/input-substitutions        cria; source=ASPHALT: material
                                                asfáltico com o preço calculado
-                                               (ANP + ICMS) a cada cálculo
+                                               (ANP + tributos) a cada cálculo
 PATCH  input-substitutions/<id>                altera o insumo novo e os valores
 DELETE input-substitutions/<id>                volta ao item do SICRO
 
@@ -21,6 +21,7 @@ from rest_framework import serializers, status
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
+from anp.application import substitution_description
 from app.models import Budget
 from input_values import structures
 from input_values.api.views import HasInputValueScope, _finalized, _sicro_material
@@ -227,7 +228,7 @@ def budget_input_substitutions(request, budget_id):
             )
         row.sicro_description = row.sicro_description or material.sicro_description
         row.sicro_unit = row.sicro_unit or material.sicro_unit
-        row.description = f"{material.sicro_description} (ANP + ICMS)"[:250]
+        row.description = substitution_description(material.anp_product_name)
     elif group == Group.MATERIAL:
         price, error = _sicro_material(budget, sicro_code)
         if price is None and error is None:

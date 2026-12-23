@@ -154,4 +154,5 @@ def budget_anp_materials(request, budget_id: int):
             link.anp_product_name = products[product_id].name[:200]
             link.updated_by_user_id = user_id
             link.save()
+        application.sync_substitution_descriptions(budget)
     return Response(_data(budget))

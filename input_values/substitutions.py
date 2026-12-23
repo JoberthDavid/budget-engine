@@ -24,7 +24,7 @@ def substitutions(budget) -> list[BudgetInputSubstitution]:
 
 def priced_substitutions(budget, issues: list[tuple[str, str]]) -> list[BudgetInputSubstitution]:
     """As substituições com valor para o cálculo. Material asfáltico: o preço
-    é recalculado agora (ANP reajustada + ICMS, tela de materiais
+    é recalculado agora (ANP reajustada + ICMS + PIS + COFINS, tela de materiais
     asfálticos); sem preço, o item fica com o valor do SICRO e vira aviso."""
     rows = substitutions(budget)
     asphalt = [row for row in rows if row.source == BudgetInputSubstitution.Source.ASPHALT]
@@ -40,8 +40,14 @@ def priced_substitutions(budget, issues: list[tuple[str, str]]) -> list[BudgetIn
         error = str(exc)
     else:
         error = None
+    from anp.application import budget_links, substitution_description
+
+    # A descrição vem do produto da ANP vinculado agora.
+    names = {link.sicro_code: link.anp_product_name for link in budget_links(budget)}
     result = [row for row in rows if row.source != BudgetInputSubstitution.Source.ASPHALT]
     for row in asphalt:
+        if names.get(row.sicro_code):
+            row.description = substitution_description(names[row.sicro_code])
         price = prices.get(row.sicro_code)
         if price is None or price.price is None:
             reason = error or (price.error if price else "material fora da lista de materiais asfálticos")
