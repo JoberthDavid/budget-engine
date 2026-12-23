@@ -141,6 +141,8 @@ class FakeAsphalt:
     def __init__(self):
         self.origins_table = [REFINERY, DISTRIBUTOR, INACTIVE]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
+        self.icms_graph = None
+        self.icms_calls = []
         self.prices_table = {
             "MG": {CAP_ANP: AnpPrice(month("2023-05"), D("3000"), "MG")},
             "GO": {
@@ -156,7 +158,11 @@ class FakeAsphalt:
             raise PricebookError(self.error)
         return list(self.origins_table)
 
-    def icms(self):
+    def icms_to(self, destination_uf):
+        """Arestas do grafo que chegam ao destino; sem grafo, a tabela por origem."""
+        self.icms_calls.append(destination_uf)
+        if self.icms_graph is not None:
+            return {origin: rate for (origin, destination), rate in self.icms_graph.items() if destination == destination_uf}
         return dict(self.icms_table)
 
     def prices(self, uf, target):
@@ -296,6 +302,37 @@ class AsphaltAPITests(AsphaltBase):
         emulsion_refinery = next(i for i in emulsion["origins"] if i["origin_id"] == self.refinery.id)
         self.assertIn("ANP não tem preço", emulsion_refinery["error"])
         self.assertEqual(emulsion["adopted_origin_id"], self.distributor.id)
+
+    def test_icms_pela_aresta_origem_destino(self):
+        self.asphalt.icms_graph = {
+            ("MG", "GO"): D("7"), ("GO", "GO"): D("19"),
+            ("MG", self.budget.source_file_uf.upper()): D("12"), ("GO", self.budget.source_file_uf.upper()): D("12"),
+        }
+        # Sem UF da obra na configuração: a UF do orçamento.
+        body = self.client.get(self.url()).json()
+        self.assertEqual(body["destination_uf"], self.budget.source_file_uf.upper())
+        self.assertEqual(self.asphalt.icms_calls[-1], self.budget.source_file_uf.upper())
+
+        body = self.client.patch(self.url(), {"destination_uf": "GO"}, format="json").json()
+        self.assertEqual((body["destination_uf"], body["config"]["destination_uf"]), ("GO", "GO"))
+        by_origin = {item["origin_id"]: item for item in body["products"][0]["origins"]}
+        refinery, distributor = by_origin[self.refinery.id], by_origin[self.distributor.id]
+        # MG → GO: interestadual (7%); GO → GO: interna (19%).
+        self.assertEqual((refinery["icms"], refinery["icms_route"]), ("7", "MG → GO"))
+        self.assertEqual((distributor["icms"], distributor["icms_route"]), ("19", "GO → GO"))
+        # 7 + 1,65 + 7,6.
+        self.assertEqual(refinery["tax_rate"], "16.250")
+
+        # Aresta sem alíquota: a origem avisa qual falta.
+        del self.asphalt.icms_graph[("GO", "GO")]
+        body = self.client.get(self.url()).json()
+        distributor = next(i for i in body["products"][0]["origins"] if i["origin_id"] == self.distributor.id)
+        self.assertIn("ICMS de GO → GO", distributor["error"])
+        self.assertTrue(any("GO → GO" in message for message in body["messages"]))
+
+        self.assertEqual(self.client.patch(self.url(), {"destination_uf": "XX"}, format="json").status_code, 400)
+        body = self.client.patch(self.url(), {"destination_uf": ""}, format="json").json()
+        self.assertEqual(body["destination_uf"], self.budget.source_file_uf.upper())
 
     def test_pedagio_na_rota(self):
         self.configure()
@@ -497,6 +534,21 @@ class AdapterTests(SimpleTestCase):
         with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows):
             record = adapter.origins()[0]
         self.assertEqual((record.kind, record.latitude, record.longitude), ("refinaria", D("-19.977100"), D("-44.095700")))
+
+    def test_icms_pelas_arestas_que_chegam_ao_destino(self):
+        from asphalt.adapters import ICMS_PATH, PricebookAsphaltAdapter
+
+        adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
+        rows = [
+            {"origin_uf": "MG", "destination_uf": "GO", "rate": "7.0000"},
+            {"origin_uf": "GO", "destination_uf": "GO", "rate": "19.0000"},
+            {"origin_uf": "SP", "destination_uf": "GO", "rate": None},
+            {"origin_uf": "GO", "destination_uf": "DF", "rate": "12.0000"},
+        ]
+        with patch.object(PricebookAsphaltAdapter, "_rows", return_value=rows) as reader:
+            self.assertEqual(adapter.icms_to("go"), {"MG": D("7"), "GO": D("19"), "SP": None})
+        self.assertEqual(reader.call_args.args, (ICMS_PATH, {"destination_uf": "GO"}))
+        self.assertTrue(ICMS_PATH.endswith("/buscar-aliquotas-icms-interestaduais/"))
 
     def test_ultimo_preco_da_uf_e_regiao_quando_falta(self):
         from asphalt.adapters import PricebookAsphaltAdapter, months_back

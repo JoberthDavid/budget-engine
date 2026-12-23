@@ -9,7 +9,9 @@ SICRO no orçamento (app anp, vínculo feito pelo usuário).
   produto (CAP, ADP ou emulsão) do mês da ANP até a data-base; transporte
   pelo índice de Pavimentação de 07/2014 até a data-base. Séries do
   pricebook-engine, escolhidas no orçamento ou achadas pelo nome;
-- PIS e COFINS do orçamento (somados ao ICMS da UF da origem);
+- ICMS: a aresta do grafo do pricebook-engine da UF da origem para a UF
+  da obra (destination_uf da configuração; vazia, a UF do orçamento);
+- PIS e COFINS do orçamento (somados ao ICMS);
 - BDI: o vínculo BudgetBDI escolhido (diferenciado), calculado pelas parcelas;
 - frete: equação tarifária da portaria pelos km de cada natureza de via e
   o pedágio da rota.
@@ -95,6 +97,13 @@ class AsphaltReport:
     acquisition_series: dict[str, IndexSeries] = field(default_factory=dict)
     transport_series: IndexSeries | None = None
     transport_factor: Decimal | None = None
+    # UF da obra no grafo do ICMS.
+    destination_uf: str = ""
+
+
+def destination_uf(budget: Budget, config: AsphaltBudgetConfig) -> str:
+    """UF da obra no grafo do ICMS: a da configuração ou, vazia, a do orçamento."""
+    return (config.destination_uf or budget.source_file_uf or "").upper()
 
 
 def get_config(budget: Budget) -> AsphaltBudgetConfig:
@@ -196,6 +205,7 @@ def build_report(budget: Budget) -> AsphaltReport:
     report = AsphaltReport(
         budget=budget, config=config, target=target, origins=[], products=[],
         materials=[], bdi=_bdi(budget, config, messages), messages=messages,
+        destination_uf=destination_uf(budget, config),
     )
 
     links = budget_links(budget)
@@ -225,7 +235,7 @@ def build_report(budget: Budget) -> AsphaltReport:
         )
 
     try:
-        icms = port.icms()
+        icms = port.icms_to(report.destination_uf)
     except PricebookError as exc:
         messages.append(str(exc))
         icms = {}
@@ -301,6 +311,7 @@ def build_report(budget: Budget) -> AsphaltReport:
                 origin_result(
                     origin=origin,
                     icms=icms.get(origin.uf),
+                    destination_uf=report.destination_uf,
                     anp=price,
                     adjustment=adjustment,
                     target=target,
@@ -335,7 +346,8 @@ def build_report(budget: Budget) -> AsphaltReport:
     missing_icms = sorted({origin.uf for origin in origins if icms and icms.get(origin.uf) is None})
     if missing_icms and products:
         messages.append(
-            "Sem alíquota de ICMS no pricebook-engine para: " + ", ".join(missing_icms) + "."
+            "Sem alíquota de ICMS no pricebook-engine para: "
+            + ", ".join(f"{uf} → {report.destination_uf}" for uf in missing_icms) + "."
         )
     return report
 

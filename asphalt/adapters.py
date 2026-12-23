@@ -16,7 +16,7 @@ from quotations.domain.sicro import PricebookError
 
 PREFIX = "/api/integrations/pricebook-engine"
 PRICES_PATH = f"{PREFIX}/buscar-precos-asfalticos-anp/"
-ICMS_PATH = f"{PREFIX}/buscar-aliquotas-icms/"
+ICMS_PATH = f"{PREFIX}/buscar-aliquotas-icms-interestaduais/"
 ORIGINS_PATH = f"{PREFIX}/buscar-origens-asfalticas/"
 
 # A ANP publica em R$/kg; o cálculo é em R$/t.
@@ -63,12 +63,14 @@ class PricebookAsphaltAdapter(_PricebookReader):
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das origens de materiais asfálticos fora do contrato do pricebook-engine.") from exc
 
-    def icms(self) -> dict[str, Decimal | None]:
-        rows = self._rows(ICMS_PATH, {})
+    def icms_to(self, destination_uf: str) -> dict[str, Decimal | None]:
+        """Arestas do grafo do ICMS que chegam à UF da obra: {UF de origem: alíquota (%)}."""
+        rows = self._rows(ICMS_PATH, {"destination_uf": destination_uf.upper()})
         try:
             return {
-                str(row["uf"]).upper(): (None if row.get("rate") in (None, "") else Decimal(str(row["rate"])))
+                str(row["origin_uf"]).upper(): (None if row.get("rate") in (None, "") else Decimal(str(row["rate"])))
                 for row in rows
+                if str(row["destination_uf"]).upper() == destination_uf.upper()
             }
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das alíquotas de ICMS fora do contrato do pricebook-engine.") from exc

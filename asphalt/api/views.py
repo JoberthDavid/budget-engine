@@ -10,6 +10,7 @@ PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "index_cap_id",
                                                "index_adp_id", "index_emulsion_id",
                                                "index_transport_id", "pis_percent",
                                                "cofins_percent", "destination",
+                                               "destination_uf",
                                                "destination_latitude",
                                                "destination_longitude", "route_factor"}
 POST  budgets/<id>/asphalt-materials/compositions
@@ -43,7 +44,9 @@ Sugestão de km: com as coordenadas da obra e as da origem (refinarias
 importadas de shapefile), straight_km = distância em linha reta
 (haversine) e suggested_km = straight_km × fator de sinuosidade (1,30 por
 padrão). É só sugestão: os km que valem são os gravados nas rotas.
-As origens (refinarias e distribuidoras) e o ICMS por UF são cadastrados no
+ICMS: a aresta do grafo do pricebook-engine da UF da origem para a UF da
+obra (destination_uf; vazio = a UF do orçamento), na aquisição e no frete.
+As origens (refinarias e distribuidoras) e o grafo do ICMS são cadastrados no
 admin do pricebook-engine; as rotas guardam o id da origem de lá. Todas as respostas devolvem a tela
 atualizada. Orçamento finalizado não muda (409).
 """
@@ -93,6 +96,12 @@ PERCENT = {"max_digits": 6, "decimal_places": 3, "min_value": Decimal("0"), "max
 INDEX_FIELDS = ("index_cap_id", "index_adp_id", "index_emulsion_id", "index_transport_id")
 
 
+UFS = (
+    "AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA",
+    "PB", "PR", "PE", "PI", "RN", "RS", "RJ", "RO", "RR", "SC", "SP", "SE", "TO",
+)
+
+
 class ConfigSerializer(serializers.Serializer):
     budget_bdi_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     # Séries do reajuste (vazio = pelo nome): CAP, ADP, emulsão e transporte.
@@ -103,6 +112,8 @@ class ConfigSerializer(serializers.Serializer):
     pis_percent = serializers.DecimalField(**PERCENT)
     cofins_percent = serializers.DecimalField(**PERCENT)
     destination = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    # UF da obra no grafo do ICMS; vazio = a UF do orçamento.
+    destination_uf = serializers.ChoiceField(choices=[("", ""), *[(uf, uf) for uf in UFS]], required=False)
     destination_latitude = serializers.DecimalField(
         max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"),
         required=False, allow_null=True,
@@ -177,6 +188,7 @@ def _result(item) -> dict:
     return {
         "origin_id": item.origin.id,
         "icms": _text(item.icms),
+        "icms_route": f"{item.origin.uf} → {item.destination_uf}" if item.destination_uf else item.origin.uf,
         "tax_rate": _text(item.tax_rate),
         "anp_month": _date(item.anp_month),
         "anp_locality": item.anp_locality,
@@ -285,6 +297,9 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
         "budget_id": budget.pk,
         "budget_status": budget.status,
         "uf": budget.source_file_uf,
+        # UF da obra adotada no grafo do ICMS (a da configuração ou a do orçamento).
+        "destination_uf": report.destination_uf,
+        "ufs": list(UFS),
         "monetary_base_date": _date(budget.monetary_base_date),
         "target_month": _date(report.target),
         "config": {
@@ -293,6 +308,7 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
             "pis_percent": _text(report.config.pis_percent),
             "cofins_percent": _text(report.config.cofins_percent),
             "destination": report.config.destination,
+            "destination_uf": report.config.destination_uf,
             "destination_latitude": _text(report.config.destination_latitude),
             "destination_longitude": _text(report.config.destination_longitude),
             "route_factor": _text(report.config.route_factor),
@@ -399,6 +415,8 @@ def budget_asphalt_materials(request, budget_id: int):
             setattr(config, name, data[name])
     if "destination" in data:
         config.destination = data["destination"]
+    if "destination_uf" in data:
+        config.destination_uf = data["destination_uf"]
     if "destination_latitude" in data:
         config.destination_latitude = data["destination_latitude"]
         config.destination_longitude = data["destination_longitude"]

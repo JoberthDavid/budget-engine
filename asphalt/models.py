@@ -50,6 +50,9 @@ class AsphaltBudgetConfig(models.Model):
         validators=[MinValueValidator(0), MaxValueValidator(50)],
     )
     destination = models.CharField(max_length=200, blank=True, default="")
+    # UF da obra: o destino no grafo do ICMS (origem → destino) do
+    # pricebook-engine. Vazio = a UF do orçamento (source_file_uf).
+    destination_uf = models.CharField(max_length=2, blank=True, default="")
     # Coordenadas da obra (graus, SIRGAS 2000/WGS 84) e o fator de
     # sinuosidade: km sugerido = distância em linha reta × fator.
     destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)

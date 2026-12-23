@@ -216,7 +216,9 @@ class FreightLine:
 @dataclass
 class OriginResult:
     origin: Origin
+    # Aresta do grafo do ICMS: UF da origem → UF da obra (destination_uf).
     icms: Decimal | None = None
+    destination_uf: str | None = None
     tax_rate: Decimal | None = None
     anp_month: date | None = None
     anp_locality: str | None = None
@@ -309,11 +311,12 @@ def origin_result(
     cofins: Decimal = ZERO,
     freight_adjustment: tuple[Decimal | None, str | None] = (None, None),
     origin_error: str | None = None,
+    destination_uf: str | None = None,
 ) -> OriginResult:
     """adjustment: (fator do índice setorial do mês da ANP até a data-base,
     erro); freight_adjustment: (fator do índice de Pavimentação de 07/2014
     até a data-base, erro); origin_error: a origem não serve (art. 4º)."""
-    result = OriginResult(origin=origin, icms=icms, toll=origin.toll or ZERO)
+    result = OriginResult(origin=origin, icms=icms, toll=origin.toll or ZERO, destination_uf=destination_uf)
     if origin_error:
         result.eligible = False
 
@@ -330,7 +333,8 @@ def origin_result(
     result.adjusted_price = (anp.price * factor).quantize(PRICE)
 
     if icms is None:
-        result.error = origin_error or f"Informe a alíquota de ICMS de {origin.uf} no admin do pricebook-engine."
+        route = f"{origin.uf} → {destination_uf}" if destination_uf else origin.uf
+        result.error = origin_error or f"Informe a alíquota de ICMS de {route} no admin do pricebook-engine."
         return result
     taxes = Taxes(icms, pis, cofins)
     result.tax_rate = taxes.acquisition
