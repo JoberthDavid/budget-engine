@@ -1,24 +1,38 @@
 """Materiais asfálticos (UC-11): preço posto na obra por origem.
 
 O cálculo é por produto da ANP (descrição da ANP); o material do SICRO
-vale o preço do produto vinculado a ele no orçamento (app anp). Decidido
-com o usuário, a partir da planilha de referência:
+vale o preço do produto vinculado a ele no orçamento (app anp). Segue a
+Portaria DNIT nº 1977/2017 (binômio "aquisição + transporte"):
 
-    preço ANP (R$/t, sem tributos, UF da origem, mês ≤ data-base)
-      × reajuste até a data-base (série de índices do orçamento)  = preço reajustado
-    preço reajustado ÷ (1 − ICMS da UF da origem) × fator do BDI = preço com tributos
-    frete = Σ km da via × custo da composição de transporte do SICRO (R$/t·km)
-    frete ÷ (1 − ICMS) × fator do BDI                            = frete com tributos
-    preço com tributos + frete com tributos                      = posto na obra
+Aquisição (art. 2º):
+    preço ANP (R$/t, UF da origem; sem ela, a região, último mês ≤ data-base)
+      × reajuste pelo índice setorial do produto (CAP, ADP ou emulsão,
+        IS DNIT 04/2012) até a data-base                     = preço reajustado
+    preço reajustado ÷ (1 − ICMS − PIS − COFINS)              = aquisição
+    aquisição × fator do BDI diferenciado                     = aquisição com BDI
 
-O fator do BDI é o PV/CD do BDI do orçamento escolhido para os materiais
-asfálticos (tabela de BDI). Por produto, a origem adotada é a de menor
-preço posto na obra. Cálculo puro, sem Django.
+Transporte (art. 3º), equações tarifárias de julho/2014, por tonelada:
+    26,939 + 0,253 × D(pavimentada) + 0,299 × D(revestimento primário)
+           + 0,412 × D(leito natural)                         = frete 07/2014
+    frete 07/2014 × reajuste pelo índice de Pavimentação + pedágio = frete
+    frete ÷ (1 − ICMS)                                         = transporte
+    transporte × fator do BDI diferenciado                     = transporte com BDI
+
+    aquisição com BDI + transporte com BDI                     = posto na obra
+
+A parcela fixa (26,939) entra uma vez, com as distâncias de cada natureza
+somadas; ferrovia não tem equação na portaria. Origens (art. 4º): CAP e
+asfalto diluído saem das refinarias ou das capitais com preço da ANP;
+emulsões e asfaltos modificados, das bases de industrialização
+(distribuidoras), não das refinarias. Por produto, a origem adotada é a de
+menor preço posto na obra (art. 5º), num estudo com pelo menos 3 origens.
+Cálculo puro, sem Django.
 """
 
 from __future__ import annotations
 
 import math
+import unicodedata
 
 from dataclasses import dataclass, field
 from datetime import date
@@ -35,6 +49,54 @@ ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 PRICE = Decimal("0.0001")
 
+# Portaria DNIT 1977/2017, art. 3º: equações tarifárias (R$/t), julho/2014.
+PORTARIA = "Portaria DNIT 1977/2017"
+FREIGHT_FIXED = Decimal("26.939")
+FREIGHT_COEFFICIENTS = {"PV": Decimal("0.253"), "RP": Decimal("0.299"), "LN": Decimal("0.412")}
+FREIGHT_BASE_MONTH = date(2014, 7, 1)
+# Art. 5º: estudo comparativo com pelo menos 3 origens.
+MIN_ORIGINS = 3
+
+# Famílias do reajuste (art. 2º, § 2º) e os nomes das séries do DNIT.
+CAP, ADP, EMULSION = "CAP", "ADP", "EMULSAO"
+FAMILY_NAMES = {CAP: "Cimento asfáltico de petróleo (CAP)", ADP: "Asfalto diluído de petróleo (ADP)",
+                EMULSION: "Emulsão asfáltica"}
+FAMILY_SERIES = {CAP: "CIMENTO ASFALTICO DE PETROLEO (CAP)", ADP: "ASFALTO DILUIDO DE PETROLEO (ADP)",
+                 EMULSION: "EMULSAO ASFALTICA"}
+TRANSPORT_SERIES = "PAVIMENTACAO"
+
+REFINERY = "refinaria"
+CAPITALS = {
+    "AC": "RIO BRANCO", "AL": "MACEIO", "AM": "MANAUS", "AP": "MACAPA", "BA": "SALVADOR", "CE": "FORTALEZA",
+    "DF": "BRASILIA", "ES": "VITORIA", "GO": "GOIANIA", "MA": "SAO LUIS", "MG": "BELO HORIZONTE",
+    "MS": "CAMPO GRANDE", "MT": "CUIABA", "PA": "BELEM", "PB": "JOAO PESSOA", "PE": "RECIFE", "PI": "TERESINA",
+    "PR": "CURITIBA", "RJ": "RIO DE JANEIRO", "RN": "NATAL", "RO": "PORTO VELHO", "RR": "BOA VISTA",
+    "RS": "PORTO ALEGRE", "SC": "FLORIANOPOLIS", "SE": "ARACAJU", "SP": "SAO PAULO", "TO": "PALMAS",
+}
+
+
+def plain(text: str) -> str:
+    """Maiúsculas, sem acentos."""
+    normalized = unicodedata.normalize("NFKD", text or "")
+    return "".join(char for char in normalized if not unicodedata.combining(char)).upper().strip()
+
+
+def product_family(name: str) -> str:
+    """Família do índice de reajuste do produto da ANP, pelo nome."""
+    text = plain(name)
+    if "EMULS" in text:
+        return EMULSION
+    if "DILUIDO" in text or text.startswith(("CR ", "CM ", "CR-", "CM-")) or " ADP" in text:
+        return ADP
+    return CAP
+
+
+def is_modified(name: str) -> bool:
+    """Emulsões e asfaltos modificados (polímero, borracha): saem das bases
+    de industrialização (art. 4º)."""
+    text = plain(name)
+    return "EMULS" in text or "POLIMERO" in text or "BORRACHA" in text or "MODIFICAD" in text
+
 
 @dataclass(frozen=True)
 class Material:
@@ -50,6 +112,14 @@ class Product:
     id: int
     name: str
     unit: str = "t"
+
+    @property
+    def family(self) -> str:
+        return product_family(self.name)
+
+    @property
+    def modified(self) -> bool:
+        return is_modified(self.name)
 
 
 @dataclass(frozen=True)
@@ -80,6 +150,8 @@ class Origin:
     kind: str = ""
     latitude: Decimal | None = None
     longitude: Decimal | None = None
+    # Pedágio (R$/t) na rota até a obra.
+    toll: Decimal = ZERO
 
     def supplies(self, code: str) -> bool:
         return not self.material_codes or code in self.material_codes
@@ -88,6 +160,25 @@ class Origin:
         """Fornece o produto da ANP: sem lista, todos; com lista, se um dos
         materiais do SICRO vinculados ao produto está nela."""
         return not self.material_codes or any(code in self.material_codes for code in codes)
+
+    def has_km(self) -> bool:
+        return any((self.km.get(via) or ZERO) > 0 for via in VIAS)
+
+
+def portaria_origin_error(origin: Origin, product: Product) -> str | None:
+    """Art. 4º: a origem não serve para o produto (ou None)."""
+    kind = (origin.kind or "").lower()
+    if not kind:
+        return None
+    if product.modified:
+        if kind == REFINERY:
+            return (f"{PORTARIA}, art. 4º: emulsões e asfaltos modificados saem das bases de industrialização "
+                    "(distribuidoras), não da refinaria.")
+        return None
+    if kind == REFINERY or plain(origin.municipality) == CAPITALS.get(origin.uf.upper()):
+        return None
+    return (f"{PORTARIA}, art. 4º: CAP e asfalto diluído saem das refinarias ou das capitais com preço da ANP; "
+            f"{origin.municipality or 'a origem'} não é capital.")
 
 
 @dataclass(frozen=True)
@@ -100,27 +191,25 @@ class AnpPrice:
 
 
 @dataclass(frozen=True)
-class Transport:
-    via: str
-    code: str
-    description: str
+class Taxes:
+    """Alíquotas (%) da aquisição: ICMS da UF da origem, PIS e COFINS."""
 
+    icms: Decimal
+    pis: Decimal
+    cofins: Decimal
 
-@dataclass(frozen=True)
-class MaterialFreight:
-    """Massa por unidade do SICRO (t) e transportes do material por via."""
-
-    mass_per_unit: Decimal
-    transports: dict[str, Transport]
+    @property
+    def acquisition(self) -> Decimal:
+        return self.icms + self.pis + self.cofins
 
 
 @dataclass(frozen=True)
 class FreightLine:
+    """Parcela variável da equação tarifária de uma natureza de via."""
+
     via: str
     km: Decimal
-    transport_code: str
-    transport_description: str
-    unit_cost: Decimal
+    coefficient: Decimal
     cost: Decimal
 
 
@@ -128,16 +217,27 @@ class FreightLine:
 class OriginResult:
     origin: Origin
     icms: Decimal | None = None
+    tax_rate: Decimal | None = None
     anp_month: date | None = None
     anp_locality: str | None = None
     anp_price: Decimal | None = None
     adjustment_factor: Decimal | None = None
     adjusted_price: Decimal | None = None
+    # Aquisição sem BDI (preço nas composições) e com BDI.
+    acquisition_price: Decimal | None = None
     price_with_taxes: Decimal | None = None
     freight_lines: list[FreightLine] = field(default_factory=list)
+    # Equação tarifária em 07/2014, reajuste, pedágio e frete na data-base.
+    freight_base: Decimal | None = None
+    freight_factor: Decimal | None = None
+    toll: Decimal = ZERO
     freight: Decimal | None = None
+    # Transporte com ICMS, sem BDI (preço nas composições) e com BDI.
+    freight_price: Decimal | None = None
     freight_with_taxes: Decimal | None = None
     delivered_price: Decimal | None = None
+    # Art. 4º: a origem não serve para o produto.
+    eligible: bool = True
     adopted: bool = False
     error: str | None = None
 
@@ -150,10 +250,17 @@ class ProductResult:
     origins: list[OriginResult]
     # Materiais do SICRO vinculados ao produto no orçamento.
     sicro_codes: tuple[str, ...] = ()
+    # Série do índice setorial usada no reajuste da aquisição.
+    index_name: str | None = None
 
     @property
     def adopted(self) -> OriginResult | None:
         return next((item for item in self.origins if item.adopted), None)
+
+    @property
+    def compared(self) -> int:
+        """Origens com preço posto na obra no estudo comparativo (art. 5º)."""
+        return sum(1 for item in self.origins if item.eligible and item.delivered_price is not None)
 
 
 @dataclass
@@ -165,9 +272,29 @@ class LinkedMaterial:
     result: ProductResult
 
 
+def grossed(value: Decimal, rate: Decimal) -> Decimal:
+    """Tributos "por dentro": valor ÷ (1 − alíquota)."""
+    return (value / (1 - rate / HUNDRED)).quantize(PRICE)
+
+
 def taxed(value: Decimal, icms: Decimal, bdi_factor: Decimal) -> Decimal:
     """ICMS "por dentro" e BDI: valor ÷ (1 − ICMS) × PV/CD."""
     return (value / (1 - icms / HUNDRED) * bdi_factor).quantize(PRICE)
+
+
+def freight_equation(km: dict[str, Decimal]) -> tuple[Decimal, list[FreightLine]]:
+    """Equação tarifária da portaria (R$/t, 07/2014): parcela fixa uma vez e
+    a variável de cada natureza de via."""
+    lines = []
+    total = FREIGHT_FIXED
+    for via in ("PV", "RP", "LN"):
+        distance = km.get(via) or ZERO
+        if distance <= 0:
+            continue
+        cost = (distance * FREIGHT_COEFFICIENTS[via]).quantize(PRICE)
+        total += cost
+        lines.append(FreightLine(via, distance, FREIGHT_COEFFICIENTS[via], cost))
+    return total.quantize(PRICE), lines
 
 
 def origin_result(
@@ -178,70 +305,68 @@ def origin_result(
     adjustment: tuple[Decimal | None, str | None],
     target: date,
     bdi_factor: Decimal | None,
-    freight_data: MaterialFreight | None,
-    prices: dict[str, Decimal],
+    pis: Decimal = ZERO,
+    cofins: Decimal = ZERO,
+    freight_adjustment: tuple[Decimal | None, str | None] = (None, None),
+    origin_error: str | None = None,
 ) -> OriginResult:
-    """adjustment: (fator do reajuste do mês da ANP até a data-base, erro)."""
-    result = OriginResult(origin=origin, icms=icms)
+    """adjustment: (fator do índice setorial do mês da ANP até a data-base,
+    erro); freight_adjustment: (fator do índice de Pavimentação de 07/2014
+    até a data-base, erro); origin_error: a origem não serve (art. 4º)."""
+    result = OriginResult(origin=origin, icms=icms, toll=origin.toll or ZERO)
+    if origin_error:
+        result.eligible = False
 
     if anp is None:
-        result.error = f"A ANP não tem preço do produto em {origin.uf} até {target:%m/%Y}."
+        result.error = origin_error or f"A ANP não tem preço do produto em {origin.uf} até {target:%m/%Y}."
         return result
     result.anp_month, result.anp_price, result.anp_locality = anp.month, anp.price, anp.locality
 
     factor, problem = adjustment
     if factor is None:
-        result.error = problem or "Sem reajuste até a data-base."
+        result.error = origin_error or problem or "Sem reajuste até a data-base."
         return result
     result.adjustment_factor = factor
     result.adjusted_price = (anp.price * factor).quantize(PRICE)
 
     if icms is None:
-        result.error = f"Informe a alíquota de ICMS de {origin.uf} no admin do pricebook-engine."
+        result.error = origin_error or f"Informe a alíquota de ICMS de {origin.uf} no admin do pricebook-engine."
         return result
+    taxes = Taxes(icms, pis, cofins)
+    result.tax_rate = taxes.acquisition
+    result.acquisition_price = grossed(result.adjusted_price, taxes.acquisition)
     if bdi_factor is None:
-        result.error = "Escolha o BDI dos materiais asfálticos do orçamento."
+        result.error = origin_error or "Escolha o BDI dos materiais asfálticos do orçamento."
         return result
-    # O preço com ICMS e BDI não depende do frete: sai mesmo sem transporte.
-    result.price_with_taxes = taxed(result.adjusted_price, icms, bdi_factor)
+    # A aquisição com tributos e BDI não depende do frete: sai mesmo sem rota.
+    result.price_with_taxes = (result.acquisition_price * bdi_factor).quantize(PRICE)
 
-    transports = freight_data.transports if freight_data else {}
-    freight = ZERO
-    for via in VIAS:
-        km = origin.km.get(via) or ZERO
-        if km <= 0:
-            continue
-        transport = transports.get(via)
-        if transport is None:
-            result.error = (
-                f"Sem composição de transporte em {VIA_NAMES[via]}: "
-                "escolha o transporte dos materiais asfálticos do orçamento."
-            )
-            return result
-        unit_cost = prices.get(transport.code)
-        if unit_cost is None:
-            result.error = f"Custo do transporte {transport.code} ({VIA_NAMES[via]}) indisponível."
-            return result
-        cost = (km * unit_cost).quantize(PRICE)
-        freight += cost
-        result.freight_lines.append(
-            FreightLine(via, km, transport.code, transport.description, unit_cost, cost)
-        )
-    mass = freight_data.mass_per_unit if freight_data else Decimal(1)
-    # Frete por unidade do SICRO: R$/t × t por unidade.
-    result.freight = (freight * mass).quantize(PRICE)
-    result.freight_with_taxes = taxed(result.freight, icms, bdi_factor)
+    if not origin.has_km():
+        result.error = origin_error or "Sem distância: informe os km da origem até a obra."
+        return result
+    if (origin.km.get("FO") or ZERO) > 0:
+        result.error = origin_error or f"A {PORTARIA} não tem equação tarifária para ferrovia: zere os km de ferrovia."
+        return result
+    result.freight_base, result.freight_lines = freight_equation(origin.km)
+    freight_factor, freight_problem = freight_adjustment
+    if freight_factor is None:
+        result.error = origin_error or freight_problem or "Sem reajuste do transporte até a data-base."
+        return result
+    result.freight_factor = freight_factor
+    result.freight = (result.freight_base * freight_factor + result.toll).quantize(PRICE)
+    result.freight_price = grossed(result.freight, icms)
+    result.freight_with_taxes = (result.freight_price * bdi_factor).quantize(PRICE)
     result.delivered_price = (result.price_with_taxes + result.freight_with_taxes).quantize(PRICE)
-    if not any((origin.km.get(via) or ZERO) > 0 for via in VIAS):
-        result.error = "Sem distância: o preço posto na obra está sem frete."
+    result.error = origin_error
     return result
 
 
 def adopt(results: list[OriginResult]) -> None:
-    """Marca a origem de menor preço posto na obra (só entre as que têm distância)."""
+    """Marca a origem de menor preço posto na obra (art. 5º), entre as que
+    servem para o produto e têm distância."""
     candidates = [
         item for item in results
-        if item.delivered_price is not None and item.freight_lines
+        if item.eligible and item.delivered_price is not None and item.freight_lines
     ]
     if not candidates:
         return

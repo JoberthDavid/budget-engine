@@ -9,36 +9,33 @@ from django.test import SimpleTestCase
 from asphalt.domain import (
     AnpPrice,
     Material,
-    MaterialFreight,
     Origin,
     OriginRecord,
-    Transport,
+    Product,
     adopt,
     origin_result,
+    portaria_origin_error,
+    product_family,
 )
 from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from bdi.models import BDI, BDIMethod, BDIQuota, BudgetBDI
+from quotations.domain.adjustment import IndexSeries
 from quotations.domain.sicro import PricebookError
-from quotations.test_api import QuotationAPITestBase, month
+from quotations.test_api import FakeIndexes, QuotationAPITestBase, month
 
 D = Decimal
 CAP = Material("M0104", "Cimento asfáltico CAP 50/70", "t")
 EMULSION = Material("M1946", "Emulsão asfáltica RR-1C", "t")
 # Produtos da ANP (id do pricebook-engine).
 CAP_ANP, EMULSION_ANP = 1, 2
-TRANSPORTS = {
-    "RP": Transport("RP", "5914359", "Transporte em revestimento primário"),
-    "PV": Transport("PV", "5914374", "Transporte em rodovia pavimentada"),
-}
-PRICES = {"5914359": D("2.00"), "5914374": D("1.00")}
 
 
 def km(ln="0", rp="0", pv="0", fo="0"):
     return {"LN": D(ln), "RP": D(rp), "PV": D(pv), "FO": D(fo)}
 
 
-def origin(id=1, uf="MG", codes=(), **distances):
-    return Origin(id, f"Origem {id}", "Betim", uf, tuple(codes), km(**distances))
+def origin(id=1, uf="MG", codes=(), toll="0", **distances):
+    return Origin(id, f"Origem {id}", "Betim", uf, tuple(codes), km(**distances), toll=D(toll))
 
 
 def calc(item=None, **overrides):
@@ -49,60 +46,86 @@ def calc(item=None, **overrides):
         "adjustment": (D("1.1"), None),
         "target": date(2023, 7, 1),
         "bdi_factor": D("1.15"),
-        "freight_data": MaterialFreight(D("1"), TRANSPORTS),
-        "prices": PRICES,
+        "pis": D("1.65"),
+        "cofins": D("7.6"),
+        "freight_adjustment": (D("1.5"), None),
     }
     args.update(overrides)
     return origin_result(**args)
 
 
 class AsphaltDomainTests(SimpleTestCase):
-    def test_icms_por_dentro_e_bdi_sobre_preco_e_frete(self):
+    """Portaria DNIT 1977/2017: aquisição (art. 2º) e transporte (art. 3º)."""
+
+    def test_aquisicao_com_icms_pis_cofins_e_bdi(self):
         result = calc()
         self.assertEqual(result.adjusted_price, D("3300.0000"))
-        # 3300 ÷ (1 − 0,17) × 1,15.
-        self.assertEqual(result.price_with_taxes, D("4572.2892"))
-        # 10 km × 2,00 + 100 km × 1,00 = 120 R$/t.
-        self.assertEqual(result.freight, D("120.0000"))
-        self.assertEqual(result.freight_with_taxes, D("166.2651"))
-        self.assertEqual(result.delivered_price, D("4738.5543"))
-        self.assertEqual([(line.via, line.cost) for line in result.freight_lines],
-                         [("RP", D("20.0000")), ("PV", D("100.0000"))])
+        self.assertEqual(result.tax_rate, D("26.25"))
+        # 3300 ÷ (1 − 0,2625) = 4474,5763; × 1,15.
+        self.assertEqual(result.acquisition_price, D("4474.5763"))
+        self.assertEqual(result.price_with_taxes, D("5145.7627"))
+
+    def test_frete_pela_equacao_tarifaria_reajustada(self):
+        result = calc(origin(ln="5", rp="10", pv="100", toll="3.5"))
+        # 26,939 + 0,253 × 100 + 0,299 × 10 + 0,412 × 5 = 57,289 (07/2014).
+        self.assertEqual(result.freight_base, D("57.2890"))
+        self.assertEqual([(line.via, line.coefficient, line.cost) for line in result.freight_lines],
+                         [("PV", D("0.253"), D("25.3000")), ("RP", D("0.299"), D("2.9900")),
+                          ("LN", D("0.412"), D("2.0600"))])
+        # × 1,5 (Pavimentação) + pedágio 3,50 = 89,4335; ÷ (1 − 0,17) = 107,7512; × 1,15.
+        self.assertEqual(result.freight, D("89.4335"))
+        self.assertEqual(result.freight_price, D("107.7512"))
+        self.assertEqual(result.freight_with_taxes, D("123.9139"))
+        self.assertEqual(result.delivered_price, D("5269.6766"))
         self.assertIsNone(result.error)
 
-    def test_massa_por_unidade_no_frete(self):
-        result = calc(freight_data=MaterialFreight(D("0.001"), TRANSPORTS))
-        self.assertEqual(result.freight, D("0.1200"))
+    def test_parcela_fixa_uma_vez(self):
+        self.assertEqual(calc(origin(pv="0.0001")).freight_base, D("26.9390"))
 
     def test_mensagens(self):
         self.assertIn("ANP não tem preço", calc(anp=None).error)
-        self.assertEqual(calc(adjustment=(None, "IGP-DI: índice de 07/2023 ainda não publicado.")).error,
-                         "IGP-DI: índice de 07/2023 ainda não publicado.")
+        self.assertEqual(calc(adjustment=(None, "CAP: índice de 07/2023 ainda não publicado.")).error,
+                         "CAP: índice de 07/2023 ainda não publicado.")
         no_icms = calc(icms=None)
         self.assertIsNone(no_icms.price_with_taxes)
         self.assertIn("ICMS de MG", no_icms.error)
-        self.assertIsNone(no_icms.delivered_price)
         self.assertIn("BDI", calc(bdi_factor=None).error)
-        self.assertIn("ferrovia", calc(origin(fo="5")).error)
-        self.assertIn("5914374", calc(prices={"5914359": D("2")}).error)
+        self.assertIn("ferrovia", calc(origin(pv="10", fo="5")).error)
+        self.assertEqual(calc(freight_adjustment=(None, "Pavimentação sem 07/2014")).error,
+                         "Pavimentação sem 07/2014")
         without_km = calc(origin())
-        self.assertEqual(without_km.delivered_price, D("4572.2892"))
+        self.assertEqual(without_km.price_with_taxes, D("5145.7627"))
+        self.assertIsNone(without_km.delivered_price)
         self.assertIn("Sem distância", without_km.error)
 
-    def test_sem_transporte_no_sicro_calcula_o_preco_com_tributos(self):
-        # O SICRO não transporta o asfalto nas composições: o frete fica
-        # pendente, mas o preço com ICMS e BDI sai.
-        result = calc(freight_data=None)
-        self.assertEqual(result.price_with_taxes, D("4572.2892"))
-        self.assertIsNone(result.delivered_price)
-        self.assertIn("escolha o transporte dos materiais asfálticos", result.error)
-
-    def test_adota_a_menor_entre_as_que_tem_distancia(self):
+    def test_adota_a_menor_entre_as_que_servem_e_tem_distancia(self):
         far = calc(origin(1, pv="500"))
         near = calc(origin(2, pv="30"))
         without_km = calc(origin(3))
-        adopt([far, near, without_km])
-        self.assertEqual([far.adopted, near.adopted, without_km.adopted], [False, True, False])
+        ineligible = calc(origin(4, pv="1"), origin_error="art. 4º")
+        adopt([far, near, without_km, ineligible])
+        self.assertEqual([far.adopted, near.adopted, without_km.adopted, ineligible.adopted],
+                         [False, True, False, False])
+        self.assertEqual((ineligible.eligible, ineligible.error), (False, "art. 4º"))
+
+    def test_familia_do_produto(self):
+        self.assertEqual(product_family("CAP 50/70"), "CAP")
+        self.assertEqual(product_family("Asfalto Diluído CM-30"), "ADP")
+        self.assertEqual(product_family("CM-30"), "ADP")
+        self.assertEqual(product_family("Emulsão asfáltica RR-1C"), "EMULSAO")
+        self.assertEqual(product_family("Asfalto borracha"), "CAP")
+
+    def test_origens_do_art_4(self):
+        def record(kind, municipality="Betim", uf="MG"):
+            return Origin(1, "O", municipality, uf, (), {}, kind=kind)
+
+        cap, emulsion = Product(1, "CAP 50/70"), Product(2, "EMULSÃO RR-1C")
+        self.assertIsNone(portaria_origin_error(record("refinaria"), cap))
+        self.assertIsNone(portaria_origin_error(record(""), emulsion))
+        self.assertIsNone(portaria_origin_error(record("distribuidora", "Goiânia", "GO"), cap))
+        self.assertIn("não é capital", portaria_origin_error(record("distribuidora", "Senador Canedo", "GO"), cap))
+        self.assertIn("industrialização", portaria_origin_error(record("refinaria"), emulsion))
+        self.assertIsNone(portaria_origin_error(record("distribuidora"), emulsion))
 
     def test_origem_fornece_so_os_materiais_listados(self):
         self.assertTrue(origin(codes=()).supplies("M0104"))
@@ -141,20 +164,26 @@ class FakeAsphalt:
         return dict(self.prices_table.get(uf, {}))
 
 
-class TransportSource:
-    """Composições de transporte do SICRO (descrição) para o transporte escolhido no orçamento."""
+SERIES_CAP = IndexSeries(21, "Cimento Asfáltico de Petróleo (CAP)", month("2000-01"), None)
+SERIES_EMULSION = IndexSeries(22, "Emulsão Asfáltica", month("2000-01"), None)
+PAVING = IndexSeries(3, "Pavimentação", month("2000-01"), None)
+# Base mais recente, mas sem 07/2014: não serve para o transporte.
+NEW_PAVING = IndexSeries(13, "Pavimentação", month("2015-01"), None)
 
-    known = {
-        "5914359": {"generic_item": "5914359", "generic_description": "Caminhão tanque - RP"},
-        "5914374": {"generic_item": "5914374", "generic_description": "Caminhão tanque - PV"},
-    }
+
+class AsphaltIndexes(FakeIndexes):
+    """Índices setoriais do DNIT: CAP 800 → 1000 (05 → 07/2023), emulsão
+    estável, Pavimentação 200 (07/2014) → 300 (07/2023)."""
 
     def __init__(self):
-        self.asked = None
+        super().__init__()
+        self.table[SERIES_CAP.id] = {month("2023-05"): D("800"), month("2023-07"): D("1000")}
+        self.table[SERIES_EMULSION.id] = {month("2023-07"): D("500")}
+        self.table[PAVING.id] = {month("2014-07"): D("200"), month("2023-07"): D("300")}
+        self.table[NEW_PAVING.id] = {month("2023-07"): D("150")}
 
-    def structures(self, codes, data_base):
-        self.asked = (tuple(codes), data_base)
-        return {code: self.known[code] for code in codes if code in self.known}
+    def series(self):
+        return [*super().series(), SERIES_CAP, SERIES_EMULSION, NEW_PAVING, PAVING]
 
 
 def link(budget, code="M0104", product=CAP_ANP, name="CAP 50/70", description=None, unit="t"):
@@ -173,17 +202,11 @@ class AsphaltBase(QuotationAPITestBase):
     def setUp(self):
         super().setUp()
         self.asphalt = FakeAsphalt()
-        for name, value in (("get_asphalt_prices", self.asphalt), ("get_adjustment_indexes", self.indexes)):
+        self.asphalt_indexes = AsphaltIndexes()
+        for name, value in (("get_asphalt_prices", self.asphalt), ("get_adjustment_indexes", self.asphalt_indexes)):
             patcher = patch(f"asphalt.application.{name}", return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        # IGP-DI: I(05/2023) = 800 e I(07/2023) = 1000 → reajuste 1,25.
-        self.indexes.table[6][month("2023-05")] = D("800")
-        self.engine.prices.update(PRICES)
-        self.transport_source = TransportSource()
-        patcher = patch("input_values.structures.get_composition_source", return_value=self.transport_source)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         # Vínculo do usuário: material do SICRO → produto da ANP.
         link(self.budget, "M0104", CAP_ANP, "CAP 50/70")
         link(self.budget, "M1946", EMULSION_ANP, "EMULSÃO RR-1C")
@@ -199,9 +222,8 @@ class AsphaltBase(QuotationAPITestBase):
     def url(self, suffix=""):
         return f"/budgets/{self.budget.pk}/asphalt-materials{suffix}"
 
-    def configure(self, transport="5914374"):
-        response = self.client.patch(self.url(), {"budget_bdi_id": self.link.pk, "transport_pv": transport},
-                                     format="json")
+    def configure(self):
+        response = self.client.patch(self.url(), {"budget_bdi_id": self.link.pk}, format="json")
         self.assertEqual(response.status_code, 200, response.content)
         response = self.client.put(self.url("/routes"), {"routes": [
             {"origin_id": self.refinery.id, "km_pv": "500"},
@@ -231,57 +253,96 @@ class AsphaltAPITests(AsphaltBase):
     def test_preco_posto_na_obra_por_origem_e_adotado(self):
         body = self.configure()
         self.assertEqual(body["bdi"]["factor"], "1.150000")
-        self.assertEqual(body["adjustment_index"]["name"], "IGP-DI")
         self.assertEqual(body["target_month"], "2023-07-01")
+        self.assertEqual((body["config"]["pis_percent"], body["config"]["cofins_percent"]), ("1.650", "7.600"))
+        # Séries achadas pelo nome; a de Pavimentação que cobre 07/2014.
+        self.assertEqual(body["indexes"]["acquisition"]["CAP"]["id"], SERIES_CAP.id)
+        self.assertEqual(body["indexes"]["acquisition"]["EMULSAO"]["id"], SERIES_EMULSION.id)
+        self.assertIsNone(body["indexes"]["acquisition"]["ADP"])
+        self.assertEqual((body["indexes"]["transport"]["id"], body["indexes"]["transport_factor"]),
+                         (PAVING.id, "1.500000"))
+        self.assertEqual(body["freight_equation"]["fixed"], "26.939")
 
         cap, emulsion = body["products"]
+        self.assertEqual((cap["family"], emulsion["family"], emulsion["modified"]), ("CAP", "EMULSAO", True))
         by_origin = {item["origin_id"]: item for item in cap["origins"]}
         refinery = by_origin[self.refinery.id]
         self.assertEqual(refinery["anp_month"], "2023-05-01")
+        # CAP: 800 → 1000.
         self.assertEqual(refinery["adjustment_factor"], "1.250000")
         self.assertEqual(refinery["adjusted_price"], "3750.0000")
-        self.assertEqual(refinery["icms"], "18")
-        self.assertEqual(refinery["price_with_taxes"], "5259.1463")
-        self.assertEqual(refinery["freight"], "500.0000")
-        self.assertEqual(refinery["freight_with_taxes"], "701.2195")
-        self.assertEqual(refinery["delivered_price"], "5960.3658")
+        self.assertEqual((refinery["icms"], refinery["tax_rate"]), ("18", "27.250"))
+        # 3750 ÷ (1 − 0,2725) × 1,15.
+        self.assertEqual(refinery["acquisition_price"], "5154.6392")
+        self.assertEqual(refinery["price_with_taxes"], "5927.8351")
+        # (26,939 + 0,253 × 500) × 1,5 = 230,1585; ÷ 0,82 × 1,15.
+        self.assertEqual(refinery["freight_base"], "153.4390")
+        self.assertEqual(refinery["freight"], "230.1585")
+        self.assertEqual(refinery["freight_with_taxes"], "322.7833")
+        self.assertEqual(refinery["delivered_price"], "6250.6184")
+        self.assertEqual(refinery["freight_lines"], [{"via": "PV", "km": "500.000", "coefficient": "0.253",
+                                                      "cost": "126.5000"}])
 
         distributor = by_origin[self.distributor.id]
-        self.assertEqual(distributor["delivered_price"], "4475.3012")
+        self.assertEqual(distributor["delivered_price"], "5061.5927")
         self.assertTrue(distributor["adopted"])
         self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
-        self.assertEqual(cap["adopted_price"], "4475.3012")
+        self.assertEqual(cap["adopted_price"], "5061.5927")
+        self.assertEqual(cap["compared_origins"], 2)
+        # Art. 5º: estudo com menos de 3 origens.
+        self.assertTrue(any("CAP 50/70: o estudo comparativo tem 2" in message for message in body["messages"]))
 
         # A refinaria não tem preço da emulsão em MG.
         emulsion_refinery = next(i for i in emulsion["origins"] if i["origin_id"] == self.refinery.id)
         self.assertIn("ANP não tem preço", emulsion_refinery["error"])
         self.assertEqual(emulsion["adopted_origin_id"], self.distributor.id)
 
-    def test_transporte_dos_asfalticos_escolhido_no_orcamento(self):
-        """O produto da ANP só tem o transporte escolhido no orçamento por via."""
-        body = self.configure(transport="")
-        cap = body["products"][0]
-        self.assertIsNone(cap["adopted_origin_id"])
-        refinery = next(item for item in cap["origins"] if item["origin_id"] == self.refinery.id)
-        self.assertEqual(refinery["price_with_taxes"], "5259.1463")
-        self.assertIsNone(refinery["delivered_price"])
-        self.assertIn("escolha o transporte", refinery["error"])
+    def test_pedagio_na_rota(self):
+        self.configure()
+        response = self.client.put(self.url("/routes"), {"routes": [
+            {"origin_id": self.distributor.id, "km_pv": "30", "toll": "10"},
+        ]}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual(next(item for item in body["origins"] if item["id"] == self.distributor.id)["toll"],
+                         "10.0000")
+        distributor = next(i for i in body["products"][0]["origins"] if i["origin_id"] == self.distributor.id)
+        # 51,7935 + 10.
+        self.assertEqual((distributor["toll"], distributor["freight"]), ("10.0000", "61.7935"))
 
-        bad = self.client.patch(self.url(), {"transport_pv": "123"}, format="json")
-        self.assertEqual(bad.status_code, 400)
-        body = self.client.patch(self.url(), {"transport_pv": "5914374"}, format="json").json()
-        self.assertEqual(body["config"]["transport_pv"], "5914374")
-        self.assertEqual(body["transports"], [{"via": "PV", "code": "5914374", "description": "Caminhão tanque - PV"}])
-        cap = body["products"][0]
-        refinery = next(item for item in cap["origins"] if item["origin_id"] == self.refinery.id)
-        # 500 km × 1,00 R$/t·km, produto em t.
-        self.assertEqual(refinery["freight"], "500.0000")
-        self.assertEqual(refinery["delivered_price"], "5960.3658")
-        self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
-        self.assertEqual(self.transport_source.asked[0], ("5914374",))
+    def test_origens_pelo_tipo_do_art_4(self):
+        from dataclasses import replace
 
-        body = self.client.patch(self.url(), {"transport_pv": "5999999"}, format="json").json()
-        self.assertTrue(any("5999999" in message for message in body["messages"]))
+        self.asphalt.origins_table[0] = replace(REFINERY, kind="refinaria")
+        self.asphalt.origins_table[1] = replace(DISTRIBUTOR, kind="distribuidora")
+        self.asphalt.prices_table["MG"][EMULSION_ANP] = AnpPrice(month("2023-07"), D("100"), "MG")
+        body = self.configure()
+        cap, emulsion = body["products"]
+        # Emulsão: a refinaria não serve, mesmo mais barata.
+        refinery = next(i for i in emulsion["origins"] if i["origin_id"] == REFINERY.id)
+        self.assertFalse(refinery["eligible"])
+        self.assertIn("industrialização", refinery["error"])
+        self.assertEqual(emulsion["adopted_origin_id"], DISTRIBUTOR.id)
+        # CAP: a distribuidora fora de capital não serve.
+        distributor = next(i for i in cap["origins"] if i["origin_id"] == DISTRIBUTOR.id)
+        self.assertFalse(distributor["eligible"])
+        self.assertEqual(cap["adopted_origin_id"], REFINERY.id)
+
+    def test_series_escolhidas_e_reajuste_que_falta(self):
+        self.configure()
+        body = self.client.patch(self.url(), {"index_transport_id": NEW_PAVING.id, "pis_percent": "0",
+                                              "cofins_percent": "0"}, format="json").json()
+        self.assertEqual(body["config"]["index_transport_id"], NEW_PAVING.id)
+        self.assertEqual(body["indexes"]["transport"]["id"], NEW_PAVING.id)
+        distributor = next(i for i in body["products"][0]["origins"] if i["origin_id"] == self.distributor.id)
+        self.assertEqual(distributor["tax_rate"], "17.000")
+        self.assertIsNone(distributor["delivered_price"])
+        self.assertIsNotNone(distributor["price_with_taxes"])
+        self.assertTrue(any(message.startswith("Reajuste do transporte") for message in body["messages"]))
+
+        body = self.client.patch(self.url(), {"index_cap_id": 999}, format="json").json()
+        self.assertTrue(any("Série de índice 999" in message for message in body["messages"]))
+        self.assertIsNone(body["products"][0]["origins"][0]["price_with_taxes"])
 
     def test_sem_vinculo_pede_o_vinculo(self):
         from anp.models import BudgetAnpMaterial
@@ -301,8 +362,8 @@ class AsphaltAPITests(AsphaltBase):
         self.assertEqual(len(body["products"]), 2)
         materials = {item["code"]: item for item in body["materials"]}
         # R$/t → R$/kg.
-        self.assertEqual(materials["M0104"]["composition_price"], "3855.4217")
-        self.assertEqual(materials["M9001"]["composition_price"], "3.8554")
+        self.assertEqual(materials["M0104"]["composition_price"], "4338.9831")
+        self.assertEqual(materials["M9001"]["composition_price"], "4.3390")
         self.assertIsNone(materials["M9002"]["composition_price"])
         self.assertIn("unidade m3", materials["M9002"]["composition_error"])
 
@@ -331,11 +392,12 @@ class AsphaltAPITests(AsphaltBase):
         self.assertEqual(response.status_code, 400)
         response = self.client.patch(self.url(), {"budget_bdi_id": 999}, format="json")
         self.assertEqual(response.status_code, 400)
-        response = self.client.patch(self.url(), {"adjustment_index_id": 7, "destination": "Canteiro"},
+        self.assertEqual(self.client.patch(self.url(), {"pis_percent": "60"}, format="json").status_code, 400)
+        response = self.client.patch(self.url(), {"index_emulsion_id": 7, "destination": "Canteiro"},
                                      format="json")
+        self.assertEqual(response.status_code, 200)
         config = AsphaltBudgetConfig.objects.get(budget=self.budget)
-        self.assertEqual((config.adjustment_index_id, config.destination), (7, "Canteiro"))
-        self.assertEqual(response.json()["adjustment_index"]["name"], "INCC")
+        self.assertEqual((config.index_emulsion_id, config.destination), (7, "Canteiro"))
 
     def test_orcamento_finalizado_nao_muda(self):
         self.budget.status = "FINALIZED"
@@ -467,7 +529,7 @@ class AdapterTests(SimpleTestCase):
 
 class AsphaltSubstitutionTests(AsphaltBase):
     """Material asfáltico do SICRO substituído pelo material com o preço
-    calculado (ANP reajustada + ICMS, sem BDI e frete), recalculado a cada
+    calculado (ANP reajustada + ICMS + PIS + COFINS, sem BDI e frete), recalculado a cada
     cálculo."""
 
     def substitute(self, **data):
@@ -487,14 +549,17 @@ class AsphaltSubstitutionTests(AsphaltBase):
     def test_preco_de_composicao_na_tela(self):
         body = self.client.get(self.url()).json()
         cap = body["materials"][0]
-        # Sem rota: a origem de menor ANP + ICMS (GO: 3200 ÷ 0,83).
-        self.assertEqual((cap["composition_price"], cap["composition_origin"]), ("3855.4217", "Distribuidora"))
+        # Sem rota: a origem de menor aquisição (GO: 3200 ÷ (1 − 0,2625)).
+        self.assertEqual((cap["composition_price"], cap["composition_origin"]), ("4338.9831", "Distribuidora"))
+        self.assertIsNone(cap["freight_price"])
         self.assertIsNone(cap["substitution"])
         body = self.configure()
         cap = body["materials"][0]
         # Com rota, a adotada (menor posto na obra); sem BDI e sem frete.
         self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
-        self.assertEqual(cap["composition_price"], "3855.4217")
+        self.assertEqual(cap["composition_price"], "4338.9831")
+        # Transporte da adotada com ICMS, sem BDI.
+        self.assertEqual((cap["freight_price"], cap["freight_origin"]), ("62.4018", "Distribuidora"))
 
     def test_substitui_e_o_calculo_usa_o_preco_recalculado(self):
         response = self.substitute()
@@ -509,12 +574,12 @@ class AsphaltSubstitutionTests(AsphaltBase):
 
         self.assertEqual(
             self.values()["M0104"],
-            {"code": "M0104", "value": "3855.4217", "classification": None,
+            {"code": "M0104", "value": "4338.9831", "classification": None,
              "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
         self.asphalt.prices_table["GO"][CAP_ANP] = AnpPrice(month("2023-07"), D("3320"), "GO")
-        self.assertEqual(self.values()["M0104"]["value"], "4000.0000")
+        self.assertEqual(self.values()["M0104"]["value"], "4501.6949")
 
         # O valor não se altera à mão.
         response = self.client.patch(f"/input-substitutions/{row['id']}", {"value": "1"}, format="json")
@@ -569,6 +634,7 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
 
     def test_cria_transporte_no_servico(self):
         from own_items.compositions import budget_compositions
+        from own_items.models import OwnItem
 
         self.configure()
         response = self.create()
@@ -579,10 +645,19 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         self.assertEqual(created["warnings"], [])
 
         transport, rows = self.structure("PC-0001")
-        # Origem adotada (Distribuidora, 30 km em rodovia pavimentada); o nome não leva a origem.
+        # O nome não leva a origem; o frete da portaria é um insumo próprio (t).
         self.assertEqual(transport.description, "Transporte de Cimento asfáltico CAP 50/70")
         self.assertEqual((transport.unit, transport.production), ("t", D("1")))
-        self.assertEqual(rows, [("AX", "5914374", "tkm", D("30"))])
+        self.assertEqual(rows, [("MA", "PM-0001", "t", D("1"))])
+        freight = OwnItem.objects.get(code="PM-0001")
+        self.assertEqual(
+            (freight.kind, freight.unit),
+            ("MA", "t"),
+        )
+        self.assertEqual(
+            freight.description,
+            "Frete de CAP 50/70 (Portaria DNIT 1977/2017)",
+        )
 
         composition = self.service.compositions.get()
         self.assertEqual(
@@ -596,6 +671,34 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         self.assertEqual(own["transport"]["service_ids"], [self.service.pk])
         self.assertIsNone(own["acquisition"])
         self.assertEqual(own["origin_name"], "Distribuidora")
+        self.assertEqual(own["freight_item"]["code"], "PM-0001")
+
+    def test_frete_no_calculo_recalculado_e_aviso_sem_preco(self):
+        from app.models import Budget
+        from own_items.pricing import budget_engine_values
+
+        self.configure()
+        self.assertEqual(self.create().status_code, 201)
+
+        def values():
+            result = budget_engine_values(Budget.objects.get(pk=self.budget.pk))
+            return {item.code: item.value for item in result.values}, result.issues
+
+        found, issues = values()
+        # Transporte da Distribuidora com ICMS, sem BDI.
+        self.assertEqual(found["PM-0001"], D("62.4018"))
+        self.assertFalse([message for _, message in issues if "PM-0001" in message])
+        # Mais km: o cálculo seguinte já usa o frete novo, sem recriar.
+        self.client.put(self.url("/routes"), {"routes": [{"origin_id": self.distributor.id, "km_pv": "40"}]},
+                        format="json")
+        self.assertEqual(values()[0]["PM-0001"], D("66.9741"))
+        # Sem distância em nenhuma origem: aviso e sem valor.
+        self.client.put(self.url("/routes"), {"routes": [{"origin_id": self.distributor.id},
+                                                         {"origin_id": self.refinery.id}]}, format="json")
+        found, issues = values()
+        self.assertNotIn("PM-0001", found)
+        self.assertTrue(any("PM-0001: frete de M0104 sem preço" in message for _, message in issues))
+        self.assertFalse(any("PM-0001" in message and "sem preço do projeto" in message for _, message in issues))
 
     def test_cria_aquisicao_no_seu_servico_com_outro_bdi(self):
         from app.models import BudgetService
@@ -643,7 +746,9 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         response = self.create(factor="0.06")
         self.assertEqual(response.status_code, 201, response.content)
         transport, rows = self.structure("PC-0001")
-        self.assertEqual(rows, [("AX", "5914374", "tkm", D("40"))])
+        # O mesmo insumo de frete.
+        self.assertEqual(rows, [("MA", "PM-0001", "t", D("1"))])
+        self.assertEqual(OwnItem.objects.filter(kind="MA").count(), 1)
         self.assertEqual(transport.description, "Transporte de Cimento asfáltico CAP 50/70")
         composition = self.service.compositions.get()
         self.assertEqual(composition.factor, D("0.06"))

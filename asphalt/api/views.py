@@ -6,8 +6,11 @@ GET   budgets/<id>/asphalt-materials          preço posto na obra de cada
                                               e a adotada; os materiais do SICRO
                                               vinculados (materials), com o
                                               preço nas composições
-PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "adjustment_index_id",
-                                               "destination", "destination_latitude",
+PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "index_cap_id",
+                                               "index_adp_id", "index_emulsion_id",
+                                               "index_transport_id", "pis_percent",
+                                               "cofins_percent", "destination",
+                                               "destination_latitude",
                                                "destination_longitude", "route_factor"}
 POST  budgets/<id>/asphalt-materials/compositions
       {"material_code", "kind": "ACQUISITION" | "TRANSPORT", "factor",
@@ -19,19 +22,22 @@ POST  budgets/<id>/asphalt-materials/compositions
       (asphalt/compositions.py)
 PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
       {"routes": [{"origin_id": 3, "km_ln": "0", "km_rp": "12",
-                   "km_pv": "180.5", "km_fo": "0"}]}
-      Rota sem distâncias é apagada.
+                   "km_pv": "180.5", "km_fo": "0", "toll": "4.20"}]}
+      (toll: pedágio em R$/t). Rota sem distâncias é apagada.
 
 O vínculo material SICRO → produto ANP é do usuário (app anp,
-budgets/<id>/anp-materials). Por produto da ANP e origem (asphalt/domain.py):
+budgets/<id>/anp-materials). Por produto da ANP e origem, pela Portaria
+DNIT 1977/2017 (asphalt/domain.py):
 
-    preço ANP (R$/t, UF da origem, último mês até a data-base) × reajuste
-      ÷ (1 − ICMS da UF da origem) × (1 + BDI)          = preço com tributos
-    Σ km × custo do transporte do SICRO (R$/t·km) × t por unidade
-      ÷ (1 − ICMS) × (1 + BDI)                          = frete com tributos
-    preço com tributos + frete com tributos             = posto na obra
+    preço ANP (R$/t, UF da origem) × índice setorial (CAP, ADP, emulsão)
+      ÷ (1 − ICMS − PIS − COFINS) × fator do BDI         = aquisição com BDI
+    (26,939 + 0,253 D_pav + 0,299 D_rp + 0,412 D_ln) × índice de
+      Pavimentação (07/2014 → data-base) + pedágio
+      ÷ (1 − ICMS) × fator do BDI                         = transporte com BDI
+    aquisição com BDI + transporte com BDI                = posto na obra
 
-Adotada: a origem de menor preço posto na obra entre as que têm distância.
+Adotada: a origem de menor preço posto na obra entre as que servem para o
+produto (art. 4º) e têm distância.
 
 Sugestão de km: com as coordenadas da obra e as da origem (refinarias
 importadas de shapefile), straight_km = distância em linha reta
@@ -59,8 +65,8 @@ from rest_framework.response import Response
 from app.api.budget_permissions import _MethodScope
 from app.models import Budget
 from asphalt import application
-from asphalt.application import build_report, composition_price, get_config
-from asphalt.domain import VIAS, suggested_km
+from asphalt.application import build_report, composition_price, freight_price, get_config
+from asphalt.domain import FAMILY_NAMES, FREIGHT_BASE_MONTH, FREIGHT_COEFFICIENTS, FREIGHT_FIXED, VIAS, suggested_km
 from asphalt import compositions as asphalt_compositions
 from asphalt.models import AsphaltComposition, AsphaltOriginRoute
 from bdi.models import BudgetBDI
@@ -82,9 +88,20 @@ class HasBudgetAsphaltScope(_MethodScope):
     }
 
 
+PERCENT = {"max_digits": 6, "decimal_places": 3, "min_value": Decimal("0"), "max_value": Decimal("50"),
+           "required": False}
+INDEX_FIELDS = ("index_cap_id", "index_adp_id", "index_emulsion_id", "index_transport_id")
+
+
 class ConfigSerializer(serializers.Serializer):
     budget_bdi_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
-    adjustment_index_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    # Séries do reajuste (vazio = pelo nome): CAP, ADP, emulsão e transporte.
+    index_cap_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    index_adp_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    index_emulsion_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    index_transport_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    pis_percent = serializers.DecimalField(**PERCENT)
+    cofins_percent = serializers.DecimalField(**PERCENT)
     destination = serializers.CharField(max_length=200, required=False, allow_blank=True)
     destination_latitude = serializers.DecimalField(
         max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"),
@@ -97,11 +114,6 @@ class ConfigSerializer(serializers.Serializer):
     route_factor = serializers.DecimalField(
         max_digits=4, decimal_places=2, min_value=Decimal("1"), max_value=Decimal("3"), required=False
     )
-    # Composição de transporte do SICRO por via (7 dígitos); vazio = a do SICRO.
-    transport_ln = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
-    transport_rp = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
-    transport_pv = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
-    transport_fo = serializers.RegexField(r"^(\d{7})?$", required=False, allow_blank=True)
 
     def validate(self, attrs):
         has_lat = "destination_latitude" in attrs
@@ -121,6 +133,7 @@ class RouteSerializer(serializers.Serializer):
     km_rp = serializers.DecimalField(**KM)
     km_pv = serializers.DecimalField(**KM)
     km_fo = serializers.DecimalField(**KM)
+    toll = serializers.DecimalField(**{**KM, "decimal_places": 4})
 
 
 class RoutesSerializer(serializers.Serializer):
@@ -156,6 +169,7 @@ def _origin(origin, destination=None, factor=Decimal("1.30")) -> dict:
         "material_codes": list(origin.material_codes),
         **{f"km_{via.lower()}": _text(origin.km.get(via) or Decimal(0)) for via in VIAS},
         "total_km": _text(sum((origin.km.get(via) or Decimal(0)) for via in VIAS)),
+        "toll": _text(origin.toll),
     }
 
 
@@ -163,39 +177,48 @@ def _result(item) -> dict:
     return {
         "origin_id": item.origin.id,
         "icms": _text(item.icms),
+        "tax_rate": _text(item.tax_rate),
         "anp_month": _date(item.anp_month),
         "anp_locality": item.anp_locality,
         "anp_price": _text(item.anp_price),
         "adjustment_factor": _text(item.adjustment_factor),
         "adjusted_price": _text(item.adjusted_price),
+        "acquisition_price": _text(item.acquisition_price),
         "price_with_taxes": _text(item.price_with_taxes),
         "freight_lines": [
-            {
-                "via": line.via,
-                "km": _text(line.km),
-                "transport_code": line.transport_code,
-                "transport_description": line.transport_description,
-                "unit_cost": _text(line.unit_cost),
-                "cost": _text(line.cost),
-            }
+            {"via": line.via, "km": _text(line.km), "coefficient": _text(line.coefficient), "cost": _text(line.cost)}
             for line in item.freight_lines
         ],
+        "freight_base": _text(item.freight_base),
+        "freight_factor": _text(item.freight_factor),
+        "toll": _text(item.toll),
         "freight": _text(item.freight),
+        "freight_price": _text(item.freight_price),
         "freight_with_taxes": _text(item.freight_with_taxes),
         "delivered_price": _text(item.delivered_price),
+        "eligible": item.eligible,
         "adopted": item.adopted,
         "error": item.error,
     }
+
+
+def _series(series) -> dict | None:
+    return None if series is None else {"id": series.id, "name": series.name, "label": series.label}
 
 
 def _composition(linked, substitution) -> dict:
     """Preço do material nas composições (ANP + ICMS, sem BDI e frete) e a
     substituição do item do SICRO, se houver."""
     price = composition_price(linked)
+    freight = freight_price(linked)
     return {
         "composition_price": _text(price.price),
         "composition_origin": price.origin_name,
         "composition_error": price.error,
+        # Transporte (R$/t, com ICMS e sem BDI) da composição de transporte.
+        "freight_price": _text(freight.price),
+        "freight_origin": freight.origin_name,
+        "freight_error": freight.error,
         "substitution": None if substitution is None else {
             "id": substitution.pk,
             "code": substitution.code,
@@ -225,6 +248,10 @@ def _own_composition(record, used: dict[str, list[int]]) -> dict | None:
         "id": record.pk,
         "acquisition": _own_item(record.acquisition, used),
         "transport": _own_item(record.transport, used),
+        "freight_item": None if record.freight_item is None else {
+            "id": record.freight_item.pk, "code": record.freight_item.code,
+            "description": record.freight_item.description,
+        },
         # Antiga principal "Fornecimento e transporte" (não é mais criada).
         "combined": _own_item(record.combined, used),
         "origin_id": record.origin_id,
@@ -237,7 +264,7 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
     records = {
         row.material_code: row
         for row in AsphaltComposition.objects.filter(budget=budget).select_related(
-            "acquisition", "transport", "combined"
+            "acquisition", "transport", "combined", "freight_item"
         )
     }
     own_codes = [
@@ -262,19 +289,29 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
         "target_month": _date(report.target),
         "config": {
             "budget_bdi_id": report.config.budget_bdi_id,
-            "adjustment_index_id": report.config.adjustment_index_id,
+            **{name: getattr(report.config, name) for name in INDEX_FIELDS},
+            "pis_percent": _text(report.config.pis_percent),
+            "cofins_percent": _text(report.config.cofins_percent),
             "destination": report.config.destination,
             "destination_latitude": _text(report.config.destination_latitude),
             "destination_longitude": _text(report.config.destination_longitude),
             "route_factor": _text(report.config.route_factor),
-            **{f"transport_{via.lower()}": getattr(report.config, f"transport_{via.lower()}") for via in VIAS},
         },
-        # Transporte escolhido no orçamento, por via, com a descrição do SICRO.
-        "transports": [
-            {"via": item.via, "code": item.code, "description": item.description}
-            for item in report.transports.values()
-        ],
-        "transport_reference_date": report.transport_reference,
+        # Séries em uso no reajuste (Portaria DNIT 1977/2017).
+        "indexes": {
+            "acquisition": {
+                family: _series(report.acquisition_series.get(family)) for family in FAMILY_NAMES
+            },
+            "transport": _series(report.transport_series),
+            "transport_factor": _text(report.transport_factor),
+        },
+        # Equações tarifárias da portaria (R$/t, 07/2014).
+        "freight_equation": {
+            "reference_month": _date(FREIGHT_BASE_MONTH),
+            "fixed": _text(FREIGHT_FIXED),
+            "coefficients": {via: _text(value) for via, value in FREIGHT_COEFFICIENTS.items()},
+        },
+        "families": [{"code": code, "name": name} for code, name in FAMILY_NAMES.items()],
         "bdi": None if report.bdi is None else {
             "budget_bdi_id": report.bdi.budget_bdi_id,
             "name": report.bdi.name,
@@ -282,11 +319,6 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
             "percent": _text(report.bdi.percent),
         },
         "budget_bdis": [{"id": link.pk, "name": link.bdi.name} for link in bdis],
-        "adjustment_index": None if report.series is None else {
-            "id": report.series.id,
-            "name": report.series.name,
-            "label": report.series.label,
-        },
         "origins": [
             _origin(origin, _destination(report.config), report.config.route_factor) for origin in report.origins
         ],
@@ -297,6 +329,10 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
                 "name": item.product.name,
                 "unit": item.product.unit,
                 "sicro_codes": list(item.sicro_codes),
+                "family": item.product.family,
+                "modified": item.product.modified,
+                "index_name": item.index_name,
+                "compared_origins": item.compared,
                 "adopted_origin_id": item.adopted.origin.id if item.adopted else None,
                 "adopted_price": _text(item.adopted.delivered_price) if item.adopted else None,
                 "origins": [_result(result) for result in item.origins],
@@ -358,8 +394,9 @@ def budget_asphalt_materials(request, budget_id: int):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         config.budget_bdi_id = link_id
-    if "adjustment_index_id" in data:
-        config.adjustment_index_id = data["adjustment_index_id"]
+    for name in (*INDEX_FIELDS, "pis_percent", "cofins_percent"):
+        if name in data:
+            setattr(config, name, data[name])
     if "destination" in data:
         config.destination = data["destination"]
     if "destination_latitude" in data:
@@ -367,10 +404,6 @@ def budget_asphalt_materials(request, budget_id: int):
         config.destination_longitude = data["destination_longitude"]
     if "route_factor" in data:
         config.route_factor = data["route_factor"]
-    for via in VIAS:
-        name = f"transport_{via.lower()}"
-        if name in data:
-            setattr(config, name, data[name])
     config.save()
     return _response(budget)
 
@@ -407,7 +440,7 @@ def budget_asphalt_routes(request, budget_id: int):
                 AsphaltOriginRoute.objects.filter(budget=budget, origin_id=route["origin_id"]).delete()
                 continue
             AsphaltOriginRoute.objects.update_or_create(
-                budget=budget, origin_id=route["origin_id"], defaults=km
+                budget=budget, origin_id=route["origin_id"], defaults={**km, "toll": route["toll"]}
             )
     return _response(budget)
 

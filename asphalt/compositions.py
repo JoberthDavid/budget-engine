@@ -7,10 +7,11 @@ orçamento (existente ou novo) com o fator e o BDI informados:
 - "Aquisição de <descrição do material>" (unidade do material, produção
   1): o material do SICRO (1 unidade). Vale o preço do SICRO ou o da
   substituição do orçamento (ANP + ICMS, Cotações);
-- "Transporte de <descrição do material>" (t, produção 1): uma linha AX
-  por via com a composição de transporte do SICRO (R$/t·km) e quantidade
-  = km da origem adotada para o produto da ANP vinculado ao material. O composition-engine chega ao mesmo frete da
-  tela (Σ km × custo do transporte), sem ICMS e sem BDI.
+- "Transporte de <descrição do material>" (t, produção 1): o frete da
+  Portaria DNIT 1977/2017 da origem adotada, como um insumo próprio
+  (material, t, quantidade 1) cujo preço é recalculado a cada cálculo do
+  orçamento: equação tarifária × reajuste de Pavimentação + pedágio, com
+  ICMS "por dentro" e sem BDI (a composição aplica o BDI dela).
 
 Os nomes são sempre esses. Criar de novo para o mesmo material e tipo
 atualiza a composição (nome e, no transporte, origem e km do momento).
@@ -25,8 +26,8 @@ from decimal import Decimal
 from django.db import transaction
 
 from app.models import Budget, BudgetComposition, BudgetService
-from asphalt.application import build_report, transport_reference
-from asphalt.domain import VIA_NAMES
+from asphalt.application import build_report, freight_origin, transport_reference
+from asphalt.domain import PORTARIA
 from asphalt.models import AsphaltComposition
 from own_items import compositions as own_compositions
 from own_items import domain as own_domain
@@ -52,23 +53,19 @@ class Created:
     warnings: list[str] = field(default_factory=list)
 
 
-def _origin_with_freight(result):
-    """A origem adotada; sem ela, a de menor frete entre as que têm rota."""
-    if result.adopted is not None and result.adopted.freight_lines:
-        return result.adopted
-    with_freight = [item for item in result.origins if item.freight_lines and item.freight is not None]
-    if not with_freight:
-        return None
-    return min(with_freight, key=lambda item: (item.freight, item.origin.id))
-
-
 def _why_no_freight(linked) -> str:
     reasons = sorted({item.error for item in linked.result.origins if item.error})
     detail = f" ({reasons[0]})" if reasons else ""
     return (
         f"{linked.material.code}: nenhuma origem com transporte calculado{detail}. "
-        "O transporte precisa do preço da ANP, do ICMS, do BDI dos materiais asfálticos e dos km da rota."
+        "O transporte precisa do preço da ANP, do ICMS, do BDI dos materiais asfálticos, dos km da rota e do "
+        "índice de Pavimentação."
     )
+
+
+def freight_description(linked) -> str:
+    """Nome do insumo de frete: sem origem e km, que mudam com a adoção."""
+    return f"Frete de {linked.product.name} ({PORTARIA})"[:250]
 
 
 def _new_item(project, kind, description, unit, user_id) -> OwnItem:
@@ -86,18 +83,17 @@ def _new_item(project, kind, description, unit, user_id) -> OwnItem:
     )
 
 
-def _auxiliary_rows(origin, mass_unit="t") -> list[dict]:
+def _freight_rows(item: OwnItem) -> list[dict]:
     return [
         {
-            "input_group": "AX",
-            "code": line.transport_code,
-            "description": f"{line.transport_description} ({VIA_NAMES[line.via]})"[:500],
-            "unit": "tkm",
-            "quantity": line.km.quantize(QUANTITY),
+            "input_group": "MA",
+            "code": item.code,
+            "description": item.description[:500],
+            "unit": "t",
+            "quantity": Decimal(1),
             "input_use": None,
             "proprietary_item": "",
         }
-        for line in origin.freight_lines
     ]
 
 
@@ -156,7 +152,7 @@ def create(
     material = linked.material
     origin = None
     if kind == TRANSPORT:
-        origin = _origin_with_freight(linked.result)
+        origin = freight_origin(linked.result)
         if origin is None:
             raise AsphaltCompositionError(_why_no_freight(linked), conflict=True)
 
@@ -164,7 +160,7 @@ def create(
     if kind == ACQUISITION and not budget.input_substitutions.filter(group="MA", sicro_code=material.code).exists():
         warnings.append(
             f"{material.code} está com o preço do SICRO na composição: use \"Substituir\" para o preço "
-            "calculado (ANP + ICMS)."
+            "calculado (ANP + ICMS + PIS + COFINS)."
         )
 
     name = composition_name(kind, material)
@@ -185,7 +181,14 @@ def create(
         if kind == ACQUISITION:
             own_compositions.replace_items(item, _acquisition_rows(material))
         else:
-            own_compositions.replace_items(item, _auxiliary_rows(origin))
+            freight_name = freight_description(linked)
+            freight = record.freight_item
+            if freight is None:
+                freight = _new_item(budget.project, OwnItem.Kind.MATERIAL, freight_name, "t", user_id)
+                record.freight_item = freight
+            else:
+                _refresh(freight, freight_name, "t", user_id)
+            own_compositions.replace_items(item, _freight_rows(freight))
             record.origin_id = origin.origin.id
             record.origin_name = origin.origin.name[:200]
         record.save()

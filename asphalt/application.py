@@ -5,11 +5,14 @@ SICRO no orçamento (app anp, vínculo feito pelo usuário).
 
 - origens (refinarias e distribuidoras), preços da ANP por produto (R$/t)
   e ICMS por UF: pricebook-engine;
-- reajuste do mês do preço da ANP até a data-base: série do orçamento
-  (IGP-DI quando não escolhida), como nas cotações (UC-8);
-- BDI: o vínculo BudgetBDI escolhido, calculado pelas parcelas;
-- frete: a composição de transporte do SICRO escolhida no orçamento por
-  via (R$/t·km) e o custo unitário dela (composition-engine).
+- reajuste (Portaria DNIT 1977/2017): aquisição pelo índice setorial do
+  produto (CAP, ADP ou emulsão) do mês da ANP até a data-base; transporte
+  pelo índice de Pavimentação de 07/2014 até a data-base. Séries do
+  pricebook-engine, escolhidas no orçamento ou achadas pelo nome;
+- PIS e COFINS do orçamento (somados ao ICMS da UF da origem);
+- BDI: o vínculo BudgetBDI escolhido (diferenciado), calculado pelas parcelas;
+- frete: equação tarifária da portaria pelos km de cada natureza de via e
+  o pedágio da rota.
 
 Falhas dos serviços viram mensagens; a tela sai com o que foi possível.
 """
@@ -23,25 +26,29 @@ from decimal import Decimal
 from app.models import Budget
 from anp.application import budget_links, unit_in_tons
 from asphalt.domain import (
-    VIA_NAMES,
+    FAMILY_NAMES,
+    FAMILY_SERIES,
+    FREIGHT_BASE_MONTH,
+    MIN_ORIGINS,
+    PORTARIA,
+    TRANSPORT_SERIES,
     VIAS,
     LinkedMaterial,
     Material,
-    MaterialFreight,
     Origin,
     OriginRecord,
+    OriginResult,
     Product,
     ProductResult,
-    Transport,
     adopt,
     origin_result,
-    taxed,
+    plain,
+    portaria_origin_error,
 )
 from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from quotations.domain.adjustment import (
     IndexSeries,
     adjust,
-    default_series,
     first_of_month,
 )
 from quotations.domain.sicro import PricebookError
@@ -83,11 +90,11 @@ class AsphaltReport:
     products: list[ProductResult]
     materials: list[LinkedMaterial]
     bdi: BdiInfo | None
-    series: IndexSeries | None
     messages: list[str] = field(default_factory=list)
-    # Transporte escolhido no orçamento por via e a data-base dele.
-    transports: dict[str, Transport] = field(default_factory=dict)
-    transport_reference: str | None = None
+    # Séries do reajuste: da aquisição por família (CAP, ADP, EMULSAO) e do transporte.
+    acquisition_series: dict[str, IndexSeries] = field(default_factory=dict)
+    transport_series: IndexSeries | None = None
+    transport_factor: Decimal | None = None
 
 
 def get_config(budget: Budget) -> AsphaltBudgetConfig:
@@ -114,6 +121,7 @@ def budget_origins(budget: Budget, records: list[OriginRecord], messages: list[s
                 kind=record.kind,
                 latitude=record.latitude,
                 longitude=record.longitude,
+                toll=route.toll if route else Decimal(0),
             )
         )
     known = {record.id for record in records}
@@ -143,17 +151,34 @@ def _bdi(budget: Budget, config: AsphaltBudgetConfig, messages: list[str]) -> Bd
     )
 
 
-def _series(index_id: int | None, port) -> IndexSeries:
-    series = port.series()
-    if index_id is None:
-        chosen = default_series(series)
+def pick_series(series: list[IndexSeries], name: str, months: list[date], chosen_id: int | None) -> IndexSeries:
+    """A série escolhida no orçamento; sem ela, a de mesmo nome (sem acento)
+    que cobre os meses (base até o primeiro mês, não descontinuada antes do
+    último), a de base mais recente."""
+    if chosen_id is not None:
+        chosen = next((item for item in series if item.id == chosen_id), None)
         if chosen is None:
-            raise ValueError("A série padrão de reajuste (IGP-DI) não está cadastrada no pricebook-engine.")
+            raise ValueError(f"Série de índice {chosen_id} não encontrada no pricebook-engine.")
         return chosen
-    chosen = next((item for item in series if item.id == index_id), None)
-    if chosen is None:
-        raise ValueError(f"Série de índice {index_id} não encontrada no pricebook-engine.")
-    return chosen
+    named = [item for item in series if plain(item.name) == name]
+    if not named:
+        raise ValueError(f"A série {name.title()} não está cadastrada no pricebook-engine.")
+    first, last = min(months), max(months)
+    covering = [
+        item for item in named
+        if item.base_date <= first and (item.discontinued_after is None or item.discontinued_after >= last)
+    ]
+    return max(covering or named, key=lambda item: item.base_date)
+
+
+def _factors(port, series: IndexSeries, months: set[date], target: date) -> dict[date, tuple]:
+    """(fator, erro) do reajuste de cada mês até a data-base."""
+    values = port.values(series.id, sorted(months | {target}))
+    factors = {}
+    for month in months:
+        result = adjust(Decimal(1), month, target, series, values)
+        factors[month] = (result.factor, result.error)
+    return factors
 
 
 def transport_reference(budget: Budget) -> str:
@@ -164,52 +189,13 @@ def transport_reference(budget: Budget) -> str:
     return (latest or first_of_month(budget.monetary_base_date)).isoformat()
 
 
-def chosen_transports(budget: Budget, config: AsphaltBudgetConfig, messages: list[str]) -> tuple[dict, str]:
-    """Transporte por via escolhido no orçamento, com a descrição do SICRO."""
-    from input_values.structures import get_composition_source
-
-    codes = config.transports()
-    reference = transport_reference(budget)
-    if not codes:
-        return {}, reference
-    try:
-        found = get_composition_source().structures(sorted(set(codes.values())), reference)
-    except PricebookError as exc:
-        messages.append(str(exc))
-        found = {}
-    chosen = {}
-    for via, code in codes.items():
-        data = found.get(code)
-        if data is None:
-            messages.append(
-                f"Transporte {code} ({VIA_NAMES[via]}) não encontrado no SICRO na data-base {reference[:7]}."
-            )
-            continue
-        chosen[via] = Transport(via=via, code=code, description=str(data.get("generic_description") or ""))
-    return chosen, reference
-
-
-def _freight(budget: Budget, origins: list[Origin], messages: list[str], chosen: dict[str, Transport], reference: str):
-    """Transportes por via (os escolhidos no orçamento) e o custo unitário
-    de cada um (UC-8b). O produto da ANP é em t: massa de 1 t por t."""
-    from quotations.delivery_service import _prices, get_transport_adapter
-
-    vias = {via for origin in origins for via in VIAS if (origin.km.get(via) or 0) > 0}
-    needed = {(transport.code, reference) for via, transport in chosen.items() if via in vias}
-    if not needed:
-        return MaterialFreight(Decimal(1), dict(chosen)), {}
-    prices, errors = _prices(budget, needed, get_transport_adapter())
-    messages.extend(errors)
-    return MaterialFreight(Decimal(1), dict(chosen)), prices
-
-
 def build_report(budget: Budget) -> AsphaltReport:
     config = get_config(budget)
     target = first_of_month(budget.monetary_base_date)
     messages: list[str] = []
     report = AsphaltReport(
         budget=budget, config=config, target=target, origins=[], products=[],
-        materials=[], bdi=_bdi(budget, config, messages), series=None, messages=messages,
+        materials=[], bdi=_bdi(budget, config, messages), messages=messages,
     )
 
     links = budget_links(budget)
@@ -253,28 +239,52 @@ def build_report(budget: Budget) -> AsphaltReport:
                 messages.append(f"{uf}: {exc}")
                 anp[uf] = {}
 
-    # Reajuste do mês de cada preço até a data-base.
-    factors: dict[date, tuple[Decimal | None, str | None]] = {}
-    months = {
-        price.month for prices in anp.values() for product_id, price in prices.items() if product_id in products
-    }
-    if months:
+    # Reajuste: aquisição pelo índice setorial de cada família, do mês do
+    # preço da ANP até a data-base; transporte pelo de Pavimentação, de
+    # 07/2014 até a data-base (Portaria DNIT 1977/2017).
+    chosen = {"CAP": config.index_cap_id, "ADP": config.index_adp_id, "EMULSAO": config.index_emulsion_id}
+    months_of: dict[str, set[date]] = {}
+    for product in products.values():
+        for prices in anp.values():
+            if product.id in prices:
+                months_of.setdefault(product.family, set()).add(prices[product.id].month)
+    factors: dict[tuple[str, date], tuple[Decimal | None, str | None]] = {}
+    family_errors: dict[str, str] = {}
+    transport_adjustment: tuple[Decimal | None, str | None] = (None, None)
+    if products:
         try:
             index_port = get_adjustment_indexes()
-            report.series = _series(config.adjustment_index_id, index_port)
-            values = index_port.values(report.series.id, sorted(months | {target}))
-            for month in months:
-                result = adjust(Decimal(1), month, target, report.series, values)
-                factors[month] = (result.factor, result.error)
-        except (PricebookError, ValueError) as exc:
+            all_series = index_port.series()
+        except PricebookError as exc:
             messages.append(str(exc))
-            factors = {month: (None, str(exc)) for month in months}
-
-    report.transports, report.transport_reference = chosen_transports(budget, config, messages)
-    freight, transport_prices = (
-        _freight(budget, origins, messages, report.transports, report.transport_reference)
-        if products else (None, {})
-    )
+            all_series = None
+            transport_adjustment = (None, str(exc))
+            family_errors = {family: str(exc) for family in FAMILY_SERIES}
+        if all_series is not None:
+            for family, months in months_of.items():
+                try:
+                    series = pick_series(all_series, FAMILY_SERIES[family], sorted(months | {target}), chosen[family])
+                    report.acquisition_series[family] = series
+                    for month, value in _factors(index_port, series, months, target).items():
+                        factors[(family, month)] = value
+                except (PricebookError, ValueError) as exc:
+                    family_errors[family] = str(exc)
+                    messages.append(f"Reajuste de {FAMILY_NAMES[family]}: {exc}")
+            if any(origin.has_km() for origin in origins):
+                try:
+                    series = pick_series(
+                        all_series, TRANSPORT_SERIES, [FREIGHT_BASE_MONTH, target], config.index_transport_id
+                    )
+                    report.transport_series = series
+                    transport_adjustment = _factors(index_port, series, {FREIGHT_BASE_MONTH}, target)[
+                        FREIGHT_BASE_MONTH
+                    ]
+                    report.transport_factor = transport_adjustment[0]
+                    if transport_adjustment[0] is None:
+                        messages.append(f"Reajuste do transporte: {transport_adjustment[1]}")
+                except (PricebookError, ValueError) as exc:
+                    transport_adjustment = (None, str(exc))
+                    messages.append(f"Reajuste do transporte: {exc}")
 
     results: dict[int, ProductResult] = {}
     for product in sorted(products.values(), key=lambda item: item.name):
@@ -284,20 +294,34 @@ def build_report(budget: Budget) -> AsphaltReport:
             if not origin.supplies_any(codes):
                 continue
             price = anp.get(origin.uf, {}).get(product.id)
+            adjustment = (None, None)
+            if price is not None:
+                adjustment = factors.get((product.family, price.month), (None, family_errors.get(product.family)))
             origin_results.append(
                 origin_result(
                     origin=origin,
                     icms=icms.get(origin.uf),
                     anp=price,
-                    adjustment=factors.get(price.month, (None, None)) if price else (None, None),
+                    adjustment=adjustment,
                     target=target,
                     bdi_factor=report.bdi.factor if report.bdi else None,
-                    freight_data=freight,
-                    prices=transport_prices,
+                    pis=config.pis_percent,
+                    cofins=config.cofins_percent,
+                    freight_adjustment=transport_adjustment,
+                    origin_error=portaria_origin_error(origin, product),
                 )
             )
         adopt(origin_results)
-        results[product.id] = ProductResult(product=product, origins=origin_results, sicro_codes=codes)
+        series = report.acquisition_series.get(product.family)
+        results[product.id] = ProductResult(
+            product=product, origins=origin_results, sicro_codes=codes, index_name=series.label if series else None
+        )
+        compared = results[product.id].compared
+        if origins and compared < MIN_ORIGINS:
+            messages.append(
+                f"{product.name}: o estudo comparativo tem {compared} origem(ns) com preço posto na obra; a "
+                f"{PORTARIA} (art. 5º) pede pelo menos {MIN_ORIGINS}, as mais próximas da obra."
+            )
     report.products = list(results.values())
     report.materials = [
         LinkedMaterial(
@@ -318,9 +342,10 @@ def build_report(budget: Budget) -> AsphaltReport:
 
 @dataclass
 class CompositionPrice:
-    """Preço do material asfáltico nas composições do orçamento: ANP
-    reajustada até a data-base com ICMS por dentro, sem BDI e sem frete (a
-    composição aplica o BDI dela e tem o transporte do material)."""
+    """Preço nas composições do orçamento, sem BDI (a composição aplica o
+    dela, o diferenciado): a aquisição (ANP reajustada ÷ (1 − ICMS − PIS −
+    COFINS), na unidade do SICRO) ou o transporte (frete da portaria ÷
+    (1 − ICMS), R$/t)."""
 
     code: str
     price: Decimal | None
@@ -328,10 +353,20 @@ class CompositionPrice:
     error: str | None = None
 
 
+def _reasons(result: ProductResult, fallback: str) -> str:
+    reasons = sorted({item.error for item in result.origins if item.error})
+    if not reasons:
+        return fallback
+    if len(reasons) == 1:
+        return reasons[0]
+    return f"{reasons[0]} (e mais {len(reasons) - 1} origem(ns) sem preço)"
+
+
 def composition_price(linked: LinkedMaterial) -> CompositionPrice:
-    """Preço do material do SICRO pelo produto da ANP vinculado: origem
-    adotada (menor preço posto na obra); sem rota cadastrada, a de menor ANP
-    + ICMS. Convertido de R$/t para a unidade do SICRO."""
+    """Aquisição do material do SICRO pelo produto da ANP vinculado: na
+    origem adotada (menor preço posto na obra); sem rota cadastrada, a de
+    menor aquisição entre as que servem (art. 4º). Convertida de R$/t para a
+    unidade do SICRO."""
     code = linked.material.code
     result = linked.result
     factor = unit_in_tons(linked.material.unit)
@@ -339,28 +374,88 @@ def composition_price(linked: LinkedMaterial) -> CompositionPrice:
         return CompositionPrice(
             code, None, error=f"unidade {linked.material.unit or '(vazia)'} do SICRO sem conversão do preço da ANP (R$/t)"
         )
-    priced = [
-        item for item in result.origins
-        if item.adjusted_price is not None and item.icms is not None
-    ]
+    priced = [item for item in result.origins if item.acquisition_price is not None and item.eligible]
     if not priced:
-        reasons = sorted({item.error for item in result.origins if item.error})
-        if not reasons:
-            error = "nenhuma origem com preço da ANP e ICMS"
-        elif len(reasons) == 1:
-            error = reasons[0]
-        else:
-            error = f"{reasons[0]} (e mais {len(reasons) - 1} origem(ns) sem preço)"
-        return CompositionPrice(code, None, error=error)
+        return CompositionPrice(code, None, error=_reasons(result, "nenhuma origem com preço da ANP e ICMS"))
     adopted = result.adopted
-    chosen = adopted if adopted in priced else min(
-        priced, key=lambda item: (taxed(item.adjusted_price, item.icms, Decimal(1)), item.origin.id)
-    )
-    price = (taxed(chosen.adjusted_price, chosen.icms, Decimal(1)) * factor).quantize(Decimal("0.0001"))
+    chosen = adopted if adopted in priced else min(priced, key=lambda item: (item.acquisition_price, item.origin.id))
+    price = (chosen.acquisition_price * factor).quantize(Decimal("0.0001"))
     return CompositionPrice(code, price, chosen.origin.name)
+
+
+def freight_origin(result: ProductResult, origin_id: int | None = None) -> OriginResult | None:
+    """A origem do transporte: a gravada na composição, se ainda tem frete;
+    senão a adotada; senão a de menor frete entre as que servem."""
+    with_freight = [item for item in result.origins if item.freight_price is not None and item.eligible]
+    if origin_id is not None:
+        same = next((item for item in with_freight if item.origin.id == origin_id), None)
+        if same is not None:
+            return same
+    if result.adopted is not None and result.adopted in with_freight:
+        return result.adopted
+    return min(with_freight, key=lambda item: (item.freight_price, item.origin.id), default=None)
+
+
+def freight_price(linked: LinkedMaterial, origin_id: int | None = None) -> CompositionPrice:
+    """Transporte (R$/t, com ICMS e sem BDI) do material pela portaria."""
+    origin = freight_origin(linked.result, origin_id)
+    if origin is None:
+        return CompositionPrice(linked.material.code, None, error=_reasons(linked.result, "nenhuma origem com frete"))
+    return CompositionPrice(linked.material.code, origin.freight_price, origin.origin.name)
+
+
+CACHE = "_asphalt_report"
+
+
+def cached_report(budget: Budget) -> AsphaltReport:
+    """O relatório uma vez por cálculo do orçamento (substituições e frete
+    das composições de transporte usam o mesmo); forget_report limpa."""
+    report = getattr(budget, CACHE, None)
+    if report is None:
+        report = build_report(budget)
+        setattr(budget, CACHE, report)
+    return report
+
+
+def forget_report(budget: Budget) -> None:
+    if hasattr(budget, CACHE):
+        delattr(budget, CACHE)
 
 
 def composition_prices(budget: Budget) -> tuple[dict[str, CompositionPrice], list[str]]:
     """Preço de composição de cada material asfáltico do SICRO vinculado a produto da ANP."""
-    report = build_report(budget)
+    report = cached_report(budget)
     return {item.material.code: composition_price(item) for item in report.materials}, report.messages
+
+
+def freight_values(budget: Budget) -> tuple[dict[str, Decimal], list[tuple[str, str]]]:
+    """Preço (R$/t) do insumo de frete de cada composição de transporte
+    criada na tela: o transporte da portaria da origem adotada agora (menor
+    preço posto na obra), recalculado. Sem preço, vira aviso (e o item fica
+    sem valor)."""
+    from asphalt.models import AsphaltComposition
+
+    records = list(
+        AsphaltComposition.objects.filter(budget=budget, freight_item__isnull=False).select_related("freight_item")
+    )
+    if not records:
+        return {}, []
+    try:
+        report = cached_report(budget)
+    except PricebookError as exc:
+        return {}, [(row.freight_item.code, f"{row.freight_item.code}: frete sem preço ({exc}).") for row in records]
+    linked = {item.material.code: item for item in report.materials}
+    values: dict[str, Decimal] = {}
+    issues: list[tuple[str, str]] = []
+    for row in records:
+        code = row.freight_item.code
+        item = linked.get(row.material_code)
+        if item is None:
+            issues.append((code, f"{code}: {row.material_code} não está mais vinculado a um produto da ANP."))
+            continue
+        price = freight_price(item)
+        if price.price is None:
+            issues.append((code, f"{code}: frete de {row.material_code} sem preço ({price.error})."))
+            continue
+        values[code] = price.price
+    return values, issues

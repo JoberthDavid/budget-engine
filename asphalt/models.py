@@ -31,8 +31,24 @@ class AsphaltBudgetConfig(models.Model):
     budget_bdi = models.ForeignKey(
         "bdi.BudgetBDI", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
-    # Série de índices do pricebook-engine; vazio = IGP-DI.
-    adjustment_index_id = models.PositiveIntegerField(null=True, blank=True)
+    # Portaria DNIT 1977/2017, art. 2º, § 2º: reajuste da aquisição pelos
+    # índices setoriais de CAP, ADP e emulsão (IS DNIT 04/2012); art. 3º,
+    # § 2º: do transporte, pelo de Pavimentação. Séries do pricebook-engine;
+    # vazio = a série com esse nome que cobre os meses.
+    index_cap_id = models.PositiveIntegerField(null=True, blank=True)
+    index_adp_id = models.PositiveIntegerField(null=True, blank=True)
+    index_emulsion_id = models.PositiveIntegerField(null=True, blank=True)
+    index_transport_id = models.PositiveIntegerField(null=True, blank=True)
+    # Art. 2º: PIS/Pasep e COFINS somados ao ICMS ("por dentro"); a ANP
+    # publica sem eles desde a Resolução ANP 35/2016.
+    pis_percent = models.DecimalField(
+        max_digits=6, decimal_places=3, default=Decimal("1.650"),
+        validators=[MinValueValidator(0), MaxValueValidator(50)],
+    )
+    cofins_percent = models.DecimalField(
+        max_digits=6, decimal_places=3, default=Decimal("7.600"),
+        validators=[MinValueValidator(0), MaxValueValidator(50)],
+    )
     destination = models.CharField(max_length=200, blank=True, default="")
     # Coordenadas da obra (graus, SIRGAS 2000/WGS 84) e o fator de
     # sinuosidade: km sugerido = distância em linha reta × fator.
@@ -44,24 +60,10 @@ class AsphaltBudgetConfig(models.Model):
         default=Decimal("1.30"),
         validators=[MinValueValidator(Decimal("1.00")), MaxValueValidator(Decimal("3.00"))],
     )
-    # Composição de transporte do SICRO (R$/t·km) dos materiais asfálticos
-    # por tipo de via, escolhida no orçamento (caminhão tanque, por exemplo).
-    # Vale no lugar do transporte que o SICRO usa para o material; sem ela,
-    # vale o do SICRO, e o SICRO em geral não transporta asfalto nas
-    # composições.
-    transport_ln = models.CharField(max_length=20, blank=True, default="")
-    transport_rp = models.CharField(max_length=20, blank=True, default="")
-    transport_pv = models.CharField(max_length=20, blank=True, default="")
-    transport_fo = models.CharField(max_length=20, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = "asphalt_budget_configs"
-
-    def transports(self) -> dict[str, str]:
-        """Código escolhido por via (só as preenchidas)."""
-        codes = {"LN": self.transport_ln, "RP": self.transport_rp, "PV": self.transport_pv, "FO": self.transport_fo}
-        return {via: code for via, code in codes.items() if code}
 
     def __str__(self):
         return f"Orçamento {self.budget_id}"
@@ -75,6 +77,9 @@ class AsphaltOriginRoute(models.Model):
     km_rp = models.DecimalField(**KM)
     km_pv = models.DecimalField(**KM)
     km_fo = models.DecimalField(**KM)
+    # Pedágio em rodovia concessionada (R$/t, na data-base), fora das
+    # equações tarifárias da Portaria DNIT 1977/2017 (art. 3º, § 1º).
+    toll = models.DecimalField(max_digits=12, decimal_places=4, default=0, validators=[MinValueValidator(0)])
 
     class Meta:
         db_table = "asphalt_origin_routes"
@@ -115,6 +120,12 @@ class AsphaltComposition(models.Model):
         "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     combined = models.ForeignKey(
+        "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    # Insumo próprio (material, t) da composição de transporte: o frete da
+    # Portaria DNIT 1977/2017 da origem, com preço recalculado a cada
+    # cálculo do orçamento (reajuste e ICMS; o BDI é o da composição).
+    freight_item = models.ForeignKey(
         "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
     # Origem (id do pricebook-engine) e nome dela quando o transporte foi montado.

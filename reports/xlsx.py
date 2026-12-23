@@ -919,12 +919,18 @@ def _asphalt(sheet: Sheet, data: ReportData) -> None:
         return
     screen = data.screens.get("asphalt") or {}
     bdi = screen.get("bdi") or {}
+    config = screen.get("config") or {}
+    indexes = screen.get("indexes") or {}
+    acquisition = indexes.get("acquisition") or {}
     sheet.pairs(
         [
             ("Mês de referência", screen.get("target_month")),
             ("BDI do material", f"{bdi.get('name')} ({bdi.get('percent')} %)" if bdi else "—"),
-            ("Índice de reajuste", (screen.get("adjustment_index") or {}).get("name")),
-            ("Destino (obra)", (screen.get("config") or {}).get("destination")),
+            *[(f"Reajuste da aquisição ({family.get('name')})", (acquisition.get(family.get("code")) or {}).get("label"))
+              for family in screen.get("families") or []],
+            ("Reajuste do transporte", (indexes.get("transport") or {}).get("label")),
+            ("PIS / COFINS (%)", f"{config.get('pis_percent')} / {config.get('cofins_percent')}"),
+            ("Destino (obra)", config.get("destination")),
         ],
         label_column=2,
         value_column=3,
@@ -944,26 +950,31 @@ def _asphalt(sheet: Sheet, data: ReportData) -> None:
         for result in product.get("origins") or []:
             rows.append([
                 product.get("name"), (origins.get(result.get("origin_id")) or {}).get("name"), result.get("anp_month"),
-                result.get("anp_price"), result.get("adjustment_factor"), result.get("icms"),
-                result.get("price_with_taxes"), result.get("freight"), result.get("freight_with_taxes"),
+                result.get("anp_price"), result.get("adjustment_factor"), result.get("icms"), result.get("tax_rate"),
+                result.get("price_with_taxes"), result.get("freight_base"), result.get("freight_factor"),
+                result.get("toll"), result.get("freight_with_taxes"),
                 result.get("delivered_price"), "Sim" if result.get("adopted") else "", result.get("error"),
             ])
     sheet.table(
         [Col("Produto ANP"), Col("Origem"), Col("Mês ANP"), Col("Preço ANP (R$)", "money"), Col("Reajuste", "coef"),
-         Col("ICMS (%)", "pct"), Col("Preço c/ impostos (R$)", "money"), Col("Frete (R$)", "money"),
-         Col("Frete c/ impostos (R$)", "money"), Col("Posto obra (R$)", "money"), Col("Adotada"), Col("Observação")],
+         Col("ICMS (%)", "pct"), Col("ICMS + PIS + COFINS (%)", "pct"), Col("Aquisição c/ BDI (R$)", "money"),
+         Col("Frete 07/2014 (R$)", "money"), Col("Reajuste frete", "coef"), Col("Pedágio (R$)", "money"),
+         Col("Transporte c/ BDI (R$)", "money"), Col("Posto obra (R$)", "money"), Col("Adotada"), Col("Observação")],
         rows,
     )
+    sheet.note("Portaria DNIT 1977/2017: frete (R$/t, 07/2014) = 26,939 + 0,253 × km pavimentada + 0,299 × km "
+               "revestimento primário + 0,412 × km leito natural.")
     sheet.heading("Origens")
     sheet.table(
         [Col("Origem"), Col("Município/UF"), Col("km LN", "km"), Col("km RP", "km"), Col("km PV", "km"),
-         Col("km total", "km")],
+         Col("km total", "km"), Col("Pedágio (R$/t)", "money")],
         [[origin.get("name"), f"{origin.get('municipality') or ''}/{origin.get('uf') or ''}", origin.get("km_ln"),
-          origin.get("km_rp"), origin.get("km_pv"), origin.get("total_km")] for origin in origins.values()],
+          origin.get("km_rp"), origin.get("km_pv"), origin.get("total_km"), origin.get("toll")]
+         for origin in origins.values()],
     )
     for message in screen.get("messages") or []:
         sheet.note(message)
-    sheet.widths([14, 45, 12, 16, 16, 30, 18, 18, 18, 18, 10, 40])
+    sheet.widths([14, 45, 12, 16, 16, 30, 18, 18, 18, 14, 14, 18, 18, 10, 40])
 
 
 def _own_codes(own) -> str:

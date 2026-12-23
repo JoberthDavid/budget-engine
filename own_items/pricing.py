@@ -150,6 +150,21 @@ def budget_engine_values(budget, port=None) -> EngineValues:
         else:
             sicro.append(InputValueInput(code=value.code, value=value.value, classification=classification))
 
+    # Frete dos materiais asfálticos (Portaria DNIT 1977/2017): insumo das
+    # composições de transporte da tela, com o preço recalculado agora.
+    from asphalt.application import forget_report, freight_values
+
+    forget_report(budget)
+    freights, freight_issues = freight_values(budget)
+    result.issues.extend(freight_issues)
+    for code, value in freights.items():
+        item = by_code.get(code)
+        if item is None:
+            continue
+        own[(code, None)] = InputValueInput(code=code, value=value, own=True, group=item.kind, unit=item.unit)
+        priced.add(code)
+    priced |= {code for code, _ in freight_issues}
+
     # Itens próprios usados nas estruturas do orçamento e sem preço.
     from input_values.models import BudgetCompositionStructureItem
 
@@ -178,6 +193,7 @@ def budget_engine_values(budget, port=None) -> EngineValues:
     from input_values.substitutions import engine_values, priced_substitutions, substituted_codes
 
     rows = priced_substitutions(budget, result.issues)
+    forget_report(budget)
     replaced = substituted_codes(rows)
     result.values = (
         tuple(item for item in sicro if item.code not in replaced)
