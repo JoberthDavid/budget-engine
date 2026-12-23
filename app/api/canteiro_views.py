@@ -32,13 +32,26 @@ class CanteiroInputSerializer(serializers.Serializer):
     )
     installations = CanteiroInstallationInputSerializer(many=True)
 
+    def validate_installations(self, rows):
+        seen = set()
+        for row in rows:
+            if row["catalog_installation_id"] in seen:
+                raise serializers.ValidationError(
+                    f"Instalação {row['catalog_installation_id']} repetida no canteiro."
+                )
+            seen.add(row["catalog_installation_id"])
+        return rows
+
 
 def _payload(canteiro):
     return {
         "id": canteiro.pk,
         "budget_id": canteiro.budget_id,
+        "budget_status": canteiro.budget.status,
+        "quantity_source": canteiro.budget.quantity_source,
         "nature": canteiro.nature,
         "segment_length_km": canteiro.segment_length_km,
+        "segment_length_source": canteiro.segment_length_source,
         "manual_segment_length_km": canteiro.manual_segment_length_km,
         "cp": canteiro.cp,
         "duration_months": canteiro.duration_months,

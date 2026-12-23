@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.core.exceptions import ValidationError
 from django.db import models
 
@@ -588,10 +590,12 @@ class Canteiro(models.Model):
     covered_land_ratio = models.DecimalField(
         max_digits=5,
         decimal_places=4,
-        default=0.5000,
+        # Decimal, não float: um canteiro recém-criado calcula as áreas com
+        # o valor em memória (Decimal / float quebrava o primeiro PUT).
+        default=Decimal("0.5000"),
     )
-    feat = models.DecimalField(max_digits=6, decimal_places=4, default=0.0300)
-    k2 = models.DecimalField(max_digits=6, decimal_places=4, default=1.1100)
+    feat = models.DecimalField(max_digits=6, decimal_places=4, default=Decimal("0.0300"))
+    k2 = models.DecimalField(max_digits=6, decimal_places=4, default=Decimal("1.1100"))
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -601,14 +605,25 @@ class Canteiro(models.Model):
     @property
     def segment_length_km(self):
         domains = self.budget.budget_domains.all()
+        # O sentido do km (crescente ou decrescente) não muda a extensão.
         lengths = [
-            domain.final_km - domain.initial_km
+            abs(domain.final_km - domain.initial_km)
             for domain in domains
             if domain.initial_km is not None and domain.final_km is not None
         ]
         if lengths:
             return sum(lengths, start=0)
         return self.manual_segment_length_km
+
+    @property
+    def segment_length_source(self):
+        """SNV (domínios com km inicial e final), MANUAL ou None."""
+        if any(
+            domain.initial_km is not None and domain.final_km is not None
+            for domain in self.budget.budget_domains.all()
+        ):
+            return "SNV"
+        return "MANUAL" if self.manual_segment_length_km is not None else None
 
     @property
     def cp(self):
