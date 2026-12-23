@@ -16,7 +16,7 @@ from app.api.budget_views import (
 )
 from app.api.schedule_views import budget_schedule
 from app.api.views import calculate_budget, health
-from app.api.canteiro_views import budget_canteiro
+from app.api.canteiro_views import budget_canteiro, budget_canteiro_composition
 from app.api.comment_views import budget_comment_detail, budget_comments
 from anp.api.views import budget_anp_materials
 from asphalt.api.views import budget_asphalt_compositions, budget_asphalt_materials, budget_asphalt_routes
@@ -77,6 +77,11 @@ urlpatterns = [
     path("bdi/<int:bdi_id>", get_bdi, name="get-bdi"),
     path("budgets/calculate", calculate_budget, name="calculate-budget"),
     path("budgets/<int:budget_id>/canteiro", budget_canteiro, name="budget-canteiro"),
+    path(
+        "budgets/<int:budget_id>/canteiro/composition",
+        budget_canteiro_composition,
+        name="budget-canteiro-composition",
+    ),
     path("projects", projects, name="projects"),
     path("projects/<int:project_id>", project_detail, name="project-detail"),
     path("projects/<int:project_id>/budgets", project_budgets, name="project-budgets"),

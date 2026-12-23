@@ -596,6 +596,12 @@ class Canteiro(models.Model):
     )
     feat = models.DecimalField(max_digits=6, decimal_places=4, default=Decimal("0.0300"))
     k2 = models.DecimalField(max_digits=6, decimal_places=4, default=Decimal("1.1100"))
+    # Equação 16 do Manual de Custos (Vol. 06, 3.6.4): vida útil do
+    # contêiner (n, 10 anos) e o Custo Médio da Construção Civil por m²
+    # (CMCC) da UF, informado pelo usuário com a fonte.
+    container_life_months = models.PositiveSmallIntegerField(default=120)
+    cmcc = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    cmcc_source = models.CharField(max_length=200, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -714,3 +720,27 @@ class CanteiroInstallation(models.Model):
 
     def __str__(self):
         return self.installation_name
+
+
+class CanteiroComposition(models.Model):
+    """Composição própria do canteiro (Equação 16), criada pela tela.
+
+    Uma por orçamento: os contêineres (materiais SICRO) e o terreno (item
+    próprio do CMCC, R$/m²), com as quantidades da equação. Entra num
+    serviço do orçamento com quantidade 1 e fator 1."""
+
+    budget = models.OneToOneField(Budget, on_delete=models.CASCADE, related_name="canteiro_composition")
+    main = models.ForeignKey("own_items.OwnItem", on_delete=models.CASCADE, related_name="+")
+    cmcc_item = models.ForeignKey(
+        "own_items.OwnItem", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    service = models.ForeignKey(
+        BudgetService, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "canteiro_compositions"
+
+    def __str__(self):
+        return f"{self.budget_id}: {self.main_id}"

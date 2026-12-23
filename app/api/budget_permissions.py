@@ -73,4 +73,5 @@ class HasBudgetCanteiroScope(_MethodScope):
     method_scopes = {
         "GET": "budgets:budgets:read",
         "PUT": "budgets:budgets:update",
+        "POST": "budgets:budgets:update",
     }

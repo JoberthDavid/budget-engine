@@ -8,8 +8,9 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from app.api.budget_permissions import HasBudgetCanteiroScope
-from app.models import Budget, Canteiro, CanteiroInstallation
+from app.models import Budget, Canteiro, CanteiroComposition, CanteiroInstallation
 from quotations.domain.sicro import PricebookError
+from security.access import principal
 from security.authentication import ManifoldJWTAuthentication
 
 FINALIZED_DETAIL = "Orçamento finalizado não pode ser alterado."
@@ -40,6 +41,11 @@ class CanteiroInputSerializer(serializers.Serializer):
         required=False, allow_null=True,
     )
     installations = CanteiroInstallationInputSerializer(many=True)
+    cmcc = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True,
+    )
+    cmcc_source = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    container_life_months = serializers.IntegerField(min_value=1, max_value=600, required=False)
 
     def validate_installations(self, rows):
         seen = set()
@@ -50,6 +56,22 @@ class CanteiroInputSerializer(serializers.Serializer):
                 )
             seen.add(row["catalog_installation_id"])
         return rows
+
+
+def _composition_payload(canteiro):
+    from app.canteiro_composition import problems
+
+    record = (
+        CanteiroComposition.objects.filter(budget_id=canteiro.budget_id)
+        .select_related("main", "service").first()
+    )
+    return {
+        "id": record.main_id if record else None,
+        "code": record.main.code if record else None,
+        "description": record.main.description if record else None,
+        "service_code": record.service.code if record and record.service else None,
+        "missing": problems(canteiro),
+    }
 
 
 def _payload(canteiro):
@@ -69,6 +91,10 @@ def _payload(canteiro):
         "k2": canteiro.k2,
         "covered_area_m2": canteiro.covered_area_m2,
         "land_area_m2": canteiro.land_area_m2,
+        "container_life_months": canteiro.container_life_months,
+        "cmcc": canteiro.cmcc,
+        "cmcc_source": canteiro.cmcc_source,
+        "composition": _composition_payload(canteiro),
         "installations": [
             {
                 "id": row.pk,
@@ -171,8 +197,31 @@ def budget_canteiro(request, budget_id):
 
     with transaction.atomic():
         canteiro.manual_segment_length_km = manual_length
+        for name in ("cmcc", "cmcc_source", "container_life_months"):
+            if name in data:
+                setattr(canteiro, name, data[name])
         canteiro.save()
         canteiro.installations.all().delete()
         CanteiroInstallation.objects.bulk_create(rows)
 
     return Response(_payload(canteiro))
+
+
+@api_view(["POST"])
+@authentication_classes([ManifoldJWTAuthentication])
+@permission_classes([HasBudgetCanteiroScope])
+def budget_canteiro_composition(request, budget_id):
+    """Cria ou atualiza a composição do canteiro (Equação 16)."""
+    from app.canteiro_composition import CanteiroCompositionError, create
+
+    budget = get_object_or_404(Budget, pk=budget_id)
+    if budget.status == Budget.Status.FINALIZED:
+        return Response({"detail": FINALIZED_DETAIL}, status=status.HTTP_409_CONFLICT)
+    canteiro, _ = Canteiro.objects.get_or_create(budget=budget)
+    try:
+        result = create(budget, user_id=principal(request).user_id)
+    except CanteiroCompositionError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    payload = _payload(canteiro)
+    payload["composition"].update({"created": result.created, "messages": result.messages})
+    return Response(payload, status=status.HTTP_201_CREATED if result.created else status.HTTP_200_OK)
