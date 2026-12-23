@@ -1,8 +1,8 @@
 """Leituras do pricebook-engine para os materiais asfálticos (UC-11).
 
 Pelo manifold-api, com o token de serviço do budget-engine (as mesmas
-variáveis das cotações): refinarias e distribuidoras, materiais SICRO com
-preço da ANP, preços ANP na unidade do SICRO e alíquotas de ICMS por UF.
+variáveis das cotações): refinarias e distribuidoras, preços da ANP por
+produto (R$/kg, convertidos para R$/t) e alíquotas de ICMS por UF.
 """
 
 from __future__ import annotations
@@ -10,16 +10,18 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from asphalt.domain import AnpPrice, Material, OriginRecord
+from asphalt.domain import AnpPrice, OriginRecord
 from quotations.adapters.pricebook_prices import _CONTRACT_ERRORS, _PricebookReader
 from quotations.domain.sicro import PricebookError
 
 PREFIX = "/api/integrations/pricebook-engine"
-MATERIALS_PATH = f"{PREFIX}/buscar-materiais-asfalticos-sicro/"
-PRICES_PATH = f"{PREFIX}/buscar-precos-asfalticos-sicro/"
+PRICES_PATH = f"{PREFIX}/buscar-precos-asfalticos-anp/"
 ICMS_PATH = f"{PREFIX}/buscar-aliquotas-icms/"
 ORIGINS_PATH = f"{PREFIX}/buscar-origens-asfalticas/"
 
+# A ANP publica em R$/kg; o cálculo é em R$/t.
+KG_PER_TON = Decimal("1000")
+PRICE = Decimal("0.0001")
 # Meses para trás a procurar o último preço publicado.
 LOOKBACK_MONTHS = 24
 REGIONS = {
@@ -61,21 +63,6 @@ class PricebookAsphaltAdapter(_PricebookReader):
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das origens de materiais asfálticos fora do contrato do pricebook-engine.") from exc
 
-    def materials(self) -> list[Material]:
-        rows = self._rows(MATERIALS_PATH, {"limit": "500"})
-        try:
-            found = {
-                str(row["sicro_code"]): Material(
-                    code=str(row["sicro_code"]),
-                    description=row.get("sicro_description") or "",
-                    unit=row.get("sicro_unit") or "",
-                )
-                for row in rows
-            }
-        except _CONTRACT_ERRORS as exc:
-            raise PricebookError("Resposta dos materiais asfálticos fora do contrato do pricebook-engine.") from exc
-        return sorted(found.values(), key=lambda item: item.code)
-
     def icms(self) -> dict[str, Decimal | None]:
         rows = self._rows(ICMS_PATH, {})
         try:
@@ -86,7 +73,7 @@ class PricebookAsphaltAdapter(_PricebookReader):
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta das alíquotas de ICMS fora do contrato do pricebook-engine.") from exc
 
-    def _latest(self, scope: str, locality: str, target: date) -> dict[str, AnpPrice]:
+    def _latest(self, scope: str, locality: str, target: date) -> dict[int, AnpPrice]:
         rows = self._rows(
             PRICES_PATH,
             {
@@ -97,26 +84,26 @@ class PricebookAsphaltAdapter(_PricebookReader):
                 "limit": "1000",
             },
         )
-        found: dict[str, AnpPrice] = {}
+        found: dict[int, AnpPrice] = {}
         try:
             for row in rows:
                 if row.get("price") in (None, ""):
                     continue
                 price = AnpPrice(
                     month=date.fromisoformat(row["month"]),
-                    price=Decimal(str(row["price"])),
+                    price=(Decimal(str(row["price"])) * KG_PER_TON).quantize(PRICE),
                     locality=f"{locality}" if scope == "UF" else f"região {locality}",
                 )
-                code = str(row["sicro_code"])
+                code = int(row["product"])
                 if code not in found or price.month > found[code].month:
                     found[code] = price
         except _CONTRACT_ERRORS as exc:
             raise PricebookError("Resposta dos preços da ANP fora do contrato do pricebook-engine.") from exc
         return found
 
-    def prices(self, uf: str, target: date) -> dict[str, AnpPrice]:
-        """Último preço de cada material até o mês da data-base: na UF, ou
-        na região da UF quando a ANP não publica a UF."""
+    def prices(self, uf: str, target: date) -> dict[int, AnpPrice]:
+        """Último preço (R$/t) de cada produto da ANP (id) até o mês da
+        data-base: na UF, ou na região da UF quando a ANP não publica a UF."""
         uf = uf.upper()
         found = self._latest("UF", uf, target)
         region = REGION_OF.get(uf)

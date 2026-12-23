@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     "ner.apps.NerConfig",
     "transports.apps.TransportsConfig",
     "asphalt.apps.AsphaltConfig",
+    "anp.apps.AnpConfig",
     "mobilization.apps.MobilizationConfig",
     "fit.apps.FitConfig",
     "work_plans.apps.WorkPlansConfig",

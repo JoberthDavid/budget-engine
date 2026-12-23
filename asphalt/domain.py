@@ -1,6 +1,8 @@
 """Materiais asfálticos (UC-11): preço posto na obra por origem.
 
-Decidido com o usuário, a partir da planilha de referência:
+O cálculo é por produto da ANP (descrição da ANP); o material do SICRO
+vale o preço do produto vinculado a ele no orçamento (app anp). Decidido
+com o usuário, a partir da planilha de referência:
 
     preço ANP (R$/t, sem tributos, UF da origem, mês ≤ data-base)
       × reajuste até a data-base (série de índices do orçamento)  = preço reajustado
@@ -10,7 +12,7 @@ Decidido com o usuário, a partir da planilha de referência:
     preço com tributos + frete com tributos                      = posto na obra
 
 O fator do BDI é o PV/CD do BDI do orçamento escolhido para os materiais
-asfálticos (tabela de BDI). Por material, a origem adotada é a de menor
+asfálticos (tabela de BDI). Por produto, a origem adotada é a de menor
 preço posto na obra. Cálculo puro, sem Django.
 """
 
@@ -39,6 +41,15 @@ class Material:
     code: str
     description: str
     unit: str
+
+
+@dataclass(frozen=True)
+class Product:
+    """Produto asfáltico da ANP (id do pricebook-engine), sempre em t."""
+
+    id: int
+    name: str
+    unit: str = "t"
 
 
 @dataclass(frozen=True)
@@ -72,6 +83,11 @@ class Origin:
 
     def supplies(self, code: str) -> bool:
         return not self.material_codes or code in self.material_codes
+
+    def supplies_any(self, codes) -> bool:
+        """Fornece o produto da ANP: sem lista, todos; com lista, se um dos
+        materiais do SICRO vinculados ao produto está nela."""
+        return not self.material_codes or any(code in self.material_codes for code in codes)
 
 
 @dataclass(frozen=True)
@@ -127,13 +143,26 @@ class OriginResult:
 
 
 @dataclass
-class MaterialResult:
-    material: Material
+class ProductResult:
+    """Preço posto na obra de um produto da ANP em cada origem."""
+
+    product: Product
     origins: list[OriginResult]
+    # Materiais do SICRO vinculados ao produto no orçamento.
+    sicro_codes: tuple[str, ...] = ()
 
     @property
     def adopted(self) -> OriginResult | None:
         return next((item for item in self.origins if item.adopted), None)
+
+
+@dataclass
+class LinkedMaterial:
+    """Material asfáltico do SICRO e o produto da ANP vinculado (app anp)."""
+
+    material: Material
+    product: Product
+    result: ProductResult
 
 
 def taxed(value: Decimal, icms: Decimal, bdi_factor: Decimal) -> Decimal:
@@ -143,7 +172,6 @@ def taxed(value: Decimal, icms: Decimal, bdi_factor: Decimal) -> Decimal:
 
 def origin_result(
     *,
-    material: Material,
     origin: Origin,
     icms: Decimal | None,
     anp: AnpPrice | None,
@@ -157,7 +185,7 @@ def origin_result(
     result = OriginResult(origin=origin, icms=icms)
 
     if anp is None:
-        result.error = f"A ANP não tem preço do material em {origin.uf} até {target:%m/%Y}."
+        result.error = f"A ANP não tem preço do produto em {origin.uf} até {target:%m/%Y}."
         return result
     result.anp_month, result.anp_price, result.anp_locality = anp.month, anp.price, anp.locality
 
@@ -186,7 +214,7 @@ def origin_result(
         transport = transports.get(via)
         if transport is None:
             result.error = (
-                f"Sem composição de transporte em {VIA_NAMES[via]}: o SICRO não transporta o material; "
+                f"Sem composição de transporte em {VIA_NAMES[via]}: "
                 "escolha o transporte dos materiais asfálticos do orçamento."
             )
             return result

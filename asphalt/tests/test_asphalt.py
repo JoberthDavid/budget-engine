@@ -18,13 +18,14 @@ from asphalt.domain import (
 )
 from asphalt.models import AsphaltBudgetConfig, AsphaltOriginRoute
 from bdi.models import BDI, BDIMethod, BDIQuota, BudgetBDI
-from quotations.domain.delivery import MaterialTransport, TransportOption
 from quotations.domain.sicro import PricebookError
 from quotations.test_api import QuotationAPITestBase, month
 
 D = Decimal
 CAP = Material("M0104", "Cimento asfáltico CAP 50/70", "t")
 EMULSION = Material("M1946", "Emulsão asfáltica RR-1C", "t")
+# Produtos da ANP (id do pricebook-engine).
+CAP_ANP, EMULSION_ANP = 1, 2
 TRANSPORTS = {
     "RP": Transport("RP", "5914359", "Transporte em revestimento primário"),
     "PV": Transport("PV", "5914374", "Transporte em rodovia pavimentada"),
@@ -42,7 +43,6 @@ def origin(id=1, uf="MG", codes=(), **distances):
 
 def calc(item=None, **overrides):
     args = {
-        "material": CAP,
         "origin": item or origin(rp="10", pv="100"),
         "icms": D("17"),
         "anp": AnpPrice(date(2023, 5, 1), D("3000"), "MG"),
@@ -117,13 +117,12 @@ INACTIVE = OriginRecord(3, "Inativa", "Paulínia", "SP", (), False)
 class FakeAsphalt:
     def __init__(self):
         self.origins_table = [REFINERY, DISTRIBUTOR, INACTIVE]
-        self.materials_table = [CAP, EMULSION]
         self.icms_table = {"MG": D("18"), "GO": D("17"), "SP": None}
         self.prices_table = {
-            "MG": {"M0104": AnpPrice(month("2023-05"), D("3000"), "MG")},
+            "MG": {CAP_ANP: AnpPrice(month("2023-05"), D("3000"), "MG")},
             "GO": {
-                "M0104": AnpPrice(month("2023-07"), D("3200"), "GO"),
-                "M1946": AnpPrice(month("2023-07"), D("2500"), "GO"),
+                CAP_ANP: AnpPrice(month("2023-07"), D("3200"), "GO"),
+                EMULSION_ANP: AnpPrice(month("2023-07"), D("2500"), "GO"),
             },
         }
         self.error = None
@@ -134,9 +133,6 @@ class FakeAsphalt:
             raise PricebookError(self.error)
         return list(self.origins_table)
 
-    def materials(self):
-        return list(self.materials_table)
-
     def icms(self):
         return dict(self.icms_table)
 
@@ -145,13 +141,29 @@ class FakeAsphalt:
         return dict(self.prices_table.get(uf, {}))
 
 
-def transport(code):
-    return MaterialTransport(
-        code=code, unit="t", mass_per_unit=D("1"), data_base="2023-07-01", substituted=False,
-        transports={
-            "RP": TransportOption("RP", "5914359", "Transporte em revestimento primário", "tkm"),
-            "PV": TransportOption("PV", "5914374", "Transporte em rodovia pavimentada", "tkm"),
-        },
+class TransportSource:
+    """Composições de transporte do SICRO (descrição) para o transporte escolhido no orçamento."""
+
+    known = {
+        "5914359": {"generic_item": "5914359", "generic_description": "Caminhão tanque - RP"},
+        "5914374": {"generic_item": "5914374", "generic_description": "Caminhão tanque - PV"},
+    }
+
+    def __init__(self):
+        self.asked = None
+
+    def structures(self, codes, data_base):
+        self.asked = (tuple(codes), data_base)
+        return {code: self.known[code] for code in codes if code in self.known}
+
+
+def link(budget, code="M0104", product=CAP_ANP, name="CAP 50/70", description=None, unit="t"):
+    from anp.models import BudgetAnpMaterial
+
+    descriptions = {"M0104": CAP.description, "M1946": EMULSION.description}
+    return BudgetAnpMaterial.objects.create(
+        budget=budget, sicro_code=code, sicro_description=description or descriptions.get(code, code),
+        sicro_unit=unit, anp_product_id=product, anp_product_name=name,
     )
 
 
@@ -167,8 +179,14 @@ class AsphaltBase(QuotationAPITestBase):
             self.addCleanup(patcher.stop)
         # IGP-DI: I(05/2023) = 800 e I(07/2023) = 1000 → reajuste 1,25.
         self.indexes.table[6][month("2023-05")] = D("800")
-        self.masses.table.update({"M0104": transport("M0104"), "M1946": transport("M1946")})
         self.engine.prices.update(PRICES)
+        self.transport_source = TransportSource()
+        patcher = patch("input_values.structures.get_composition_source", return_value=self.transport_source)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Vínculo do usuário: material do SICRO → produto da ANP.
+        link(self.budget, "M0104", CAP_ANP, "CAP 50/70")
+        link(self.budget, "M1946", EMULSION_ANP, "EMULSÃO RR-1C")
 
         bdi = BDI.objects.create(name="BDI materiais", slug="bdi-materiais",
                                  method=BDIMethod.objects.create(method="SICRO"))
@@ -181,8 +199,9 @@ class AsphaltBase(QuotationAPITestBase):
     def url(self, suffix=""):
         return f"/budgets/{self.budget.pk}/asphalt-materials{suffix}"
 
-    def configure(self):
-        response = self.client.patch(self.url(), {"budget_bdi_id": self.link.pk}, format="json")
+    def configure(self, transport="5914374"):
+        response = self.client.patch(self.url(), {"budget_bdi_id": self.link.pk, "transport_pv": transport},
+                                     format="json")
         self.assertEqual(response.status_code, 200, response.content)
         response = self.client.put(self.url("/routes"), {"routes": [
             {"origin_id": self.refinery.id, "km_pv": "500"},
@@ -200,9 +219,13 @@ class AsphaltAPITests(AsphaltBase):
         self.assertTrue(any("BDI" in message for message in body["messages"]))
         # Só as origens ativas.
         self.assertEqual([item["name"] for item in body["origins"]], ["Distribuidora", "REGAP"])
-        cap = body["materials"][0]
-        self.assertEqual(cap["code"], "M0104")
+        cap = body["products"][0]
+        self.assertEqual((cap["id"], cap["name"], cap["unit"], cap["sicro_codes"]), (CAP_ANP, "CAP 50/70", "t", ["M0104"]))
         self.assertIsNone(cap["adopted_origin_id"])
+        self.assertEqual(
+            [(item["code"], item["anp_product_id"], item["anp_product_name"]) for item in body["materials"]],
+            [("M0104", CAP_ANP, "CAP 50/70"), ("M1946", EMULSION_ANP, "EMULSÃO RR-1C")],
+        )
         self.assertTrue(all(item["delivered_price"] is None for item in cap["origins"]))
 
     def test_preco_posto_na_obra_por_origem_e_adotado(self):
@@ -211,7 +234,7 @@ class AsphaltAPITests(AsphaltBase):
         self.assertEqual(body["adjustment_index"]["name"], "IGP-DI")
         self.assertEqual(body["target_month"], "2023-07-01")
 
-        cap, emulsion = body["materials"]
+        cap, emulsion = body["products"]
         by_origin = {item["origin_id"]: item for item in cap["origins"]}
         refinery = by_origin[self.refinery.id]
         self.assertEqual(refinery["anp_month"], "2023-05-01")
@@ -235,24 +258,9 @@ class AsphaltAPITests(AsphaltBase):
         self.assertEqual(emulsion["adopted_origin_id"], self.distributor.id)
 
     def test_transporte_dos_asfalticos_escolhido_no_orcamento(self):
-        """O SICRO do VPS não tem transporte para os asfálticos: o orçamento
-        escolhe a composição por via e o frete e a adoção voltam."""
-
-        class Source:
-            def structures(self, codes, data_base):
-                self.asked = (tuple(codes), data_base)
-                known = {"5914374": {"generic_item": "5914374", "generic_description": "Caminhão tanque - PV"}}
-                return {code: known[code] for code in codes if code in known}
-
-        source = Source()
-        patcher = patch("input_values.structures.get_composition_source", return_value=source)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        del self.masses.table["M0104"]
-        del self.masses.table["M1946"]
-
-        body = self.configure()
-        cap = body["materials"][0]
+        """O produto da ANP só tem o transporte escolhido no orçamento por via."""
+        body = self.configure(transport="")
+        cap = body["products"][0]
         self.assertIsNone(cap["adopted_origin_id"])
         refinery = next(item for item in cap["origins"] if item["origin_id"] == self.refinery.id)
         self.assertEqual(refinery["price_with_taxes"], "5259.1463")
@@ -264,21 +272,44 @@ class AsphaltAPITests(AsphaltBase):
         body = self.client.patch(self.url(), {"transport_pv": "5914374"}, format="json").json()
         self.assertEqual(body["config"]["transport_pv"], "5914374")
         self.assertEqual(body["transports"], [{"via": "PV", "code": "5914374", "description": "Caminhão tanque - PV"}])
-        cap = body["materials"][0]
+        cap = body["products"][0]
         refinery = next(item for item in cap["origins"] if item["origin_id"] == self.refinery.id)
-        # 500 km × 1,00 R$/t·km, massa 1 t/t (material em t).
+        # 500 km × 1,00 R$/t·km, produto em t.
         self.assertEqual(refinery["freight"], "500.0000")
         self.assertEqual(refinery["delivered_price"], "5960.3658")
         self.assertEqual(cap["adopted_origin_id"], self.distributor.id)
-        self.assertEqual(source.asked[0], ("5914374",))
+        self.assertEqual(self.transport_source.asked[0], ("5914374",))
 
         body = self.client.patch(self.url(), {"transport_pv": "5999999"}, format="json").json()
         self.assertTrue(any("5999999" in message for message in body["messages"]))
 
+    def test_sem_vinculo_pede_o_vinculo(self):
+        from anp.models import BudgetAnpMaterial
+
+        BudgetAnpMaterial.objects.all().delete()
+        body = self.configure()
+        self.assertEqual((body["products"], body["materials"]), ([], []))
+        self.assertTrue(any("Vincule os materiais asfálticos" in message for message in body["messages"]))
+        self.assertEqual(self.asphalt.price_calls, [])
+
+    def test_dois_materiais_no_mesmo_produto_e_unidade_kg(self):
+        link(self.budget, "M9001", CAP_ANP, "CAP 50/70", description="CAP em kg", unit="kg")
+        link(self.budget, "M9002", CAP_ANP, "CAP 50/70", description="CAP em m3", unit="m3")
+        body = self.configure()
+        cap = next(item for item in body["products"] if item["id"] == CAP_ANP)
+        self.assertEqual(cap["sicro_codes"], ["M0104", "M9001", "M9002"])
+        self.assertEqual(len(body["products"]), 2)
+        materials = {item["code"]: item for item in body["materials"]}
+        # R$/t → R$/kg.
+        self.assertEqual(materials["M0104"]["composition_price"], "3855.4217")
+        self.assertEqual(materials["M9001"]["composition_price"], "3.8554")
+        self.assertIsNone(materials["M9002"]["composition_price"])
+        self.assertIn("unidade m3", materials["M9002"]["composition_error"])
+
     def test_origem_restrita_aos_materiais_listados(self):
         self.asphalt.origins_table[1] = OriginRecord(2, "Distribuidora", "Senador Canedo", "GO", ("M1946",), True)
         body = self.configure()
-        cap = body["materials"][0]
+        cap = body["products"][0]
         self.assertEqual([item["origin_id"] for item in cap["origins"]], [self.refinery.id])
         self.assertEqual(cap["adopted_origin_id"], self.refinery.id)
 
@@ -315,7 +346,7 @@ class AsphaltAPITests(AsphaltBase):
     def test_pricebook_fora_do_ar_vira_mensagem(self):
         self.asphalt.error = "Não foi possível consultar os preços."
         body = self.client.get(self.url()).json()
-        self.assertEqual(body["materials"], [])
+        self.assertEqual(body["products"], [])
         self.assertIn("Não foi possível consultar os preços.", body["messages"])
 
     def test_escopo(self):
@@ -411,25 +442,27 @@ class AdapterTests(SimpleTestCase):
         self.assertEqual(months_back(date(2023, 7, 1), 24), date(2021, 7, 1))
 
         adapter = PricebookAsphaltAdapter(base_url="http://x", token="t")
+        # Preço da ANP em R$/kg, por produto; o cálculo usa R$/t.
         rows = {
             ("UF", "GO"): [
-                {"sicro_code": "M0104", "month": "2023-05-01", "price": "3000.0000"},
-                {"sicro_code": "M0104", "month": "2023-06-01", "price": "3100.0000"},
-                {"sicro_code": "M9999", "month": "2023-06-01", "price": None},
+                {"product": 1, "month": "2023-05-01", "price": "3.000000"},
+                {"product": 1, "month": "2023-06-01", "price": "3.100000"},
+                {"product": 9, "month": "2023-06-01", "price": None},
             ],
             ("RG", "CO"): [
-                {"sicro_code": "M0104", "month": "2023-07-01", "price": "9.0000"},
-                {"sicro_code": "M1946", "month": "2023-07-01", "price": "2500.0000"},
+                {"product": 1, "month": "2023-07-01", "price": "0.009000"},
+                {"product": 2, "month": "2023-07-01", "price": "2.500000"},
             ],
         }
         with patch.object(PricebookAsphaltAdapter, "_rows",
-                          side_effect=lambda path, params: rows[(params["scope"], params["locality"])]):
+                          side_effect=lambda path, params: rows[(params["scope"], params["locality"])]) as reader:
             prices = adapter.prices("go", date(2023, 7, 1))
-        self.assertEqual(prices["M0104"].price, D("3100.0000"))
-        self.assertEqual(prices["M0104"].locality, "GO")
-        self.assertEqual(prices["M1946"].locality, "região CO")
-        self.assertNotIn("M9999", prices)
-
+        self.assertIn("buscar-precos-asfalticos-anp", reader.call_args.args[0])
+        self.assertEqual(prices[1].price, D("3100.0000"))
+        self.assertEqual(prices[1].locality, "GO")
+        self.assertEqual(prices[2].price, D("2500.0000"))
+        self.assertEqual(prices[2].locality, "região CO")
+        self.assertNotIn(9, prices)
 
 
 class AsphaltSubstitutionTests(AsphaltBase):
@@ -480,7 +513,7 @@ class AsphaltSubstitutionTests(AsphaltBase):
              "substitute_code": "CT-MA-001", "substitute_description": "Cimento asfáltico CAP 50/70 (ANP + ICMS)"},
         )
         # A ANP mudou: o cálculo seguinte já usa o preço novo.
-        self.asphalt.prices_table["GO"]["M0104"] = AnpPrice(month("2023-07"), D("3320"), "GO")
+        self.asphalt.prices_table["GO"][CAP_ANP] = AnpPrice(month("2023-07"), D("3320"), "GO")
         self.assertEqual(self.values()["M0104"]["value"], "4000.0000")
 
         # O valor não se altera à mão.
@@ -501,7 +534,8 @@ class AsphaltSubstitutionTests(AsphaltBase):
     def test_validacoes(self):
         self.assertEqual(self.substitute(sicro_code="M9999").status_code, 400)
         self.assertEqual(self.substitute(group="EQ").status_code, 400)
-        self.asphalt.materials_table = []
+        # Sem vínculo com produto da ANP no orçamento.
+        self.budget.anp_materials.filter(sicro_code="M0104").delete()
         self.assertEqual(self.substitute().status_code, 400)
 
 

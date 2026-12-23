@@ -9,7 +9,7 @@ orçamento (existente ou novo) com o fator e o BDI informados:
   substituição do orçamento (ANP + ICMS, Cotações);
 - "Transporte de <descrição do material>" (t, produção 1): uma linha AX
   por via com a composição de transporte do SICRO (R$/t·km) e quantidade
-  = km da origem adotada. O composition-engine chega ao mesmo frete da
+  = km da origem adotada para o produto da ANP vinculado ao material. O composition-engine chega ao mesmo frete da
   tela (Σ km × custo do transporte), sem ICMS e sem BDI.
 
 Os nomes são sempre esses. Criar de novo para o mesmo material e tipo
@@ -62,11 +62,11 @@ def _origin_with_freight(result):
     return min(with_freight, key=lambda item: (item.freight, item.origin.id))
 
 
-def _why_no_freight(result) -> str:
-    reasons = sorted({item.error for item in result.origins if item.error})
+def _why_no_freight(linked) -> str:
+    reasons = sorted({item.error for item in linked.result.origins if item.error})
     detail = f" ({reasons[0]})" if reasons else ""
     return (
-        f"{result.material.code}: nenhuma origem com transporte calculado{detail}. "
+        f"{linked.material.code}: nenhuma origem com transporte calculado{detail}. "
         "O transporte precisa do preço da ANP, do ICMS, do BDI dos materiais asfálticos e dos km da rota."
     )
 
@@ -148,15 +148,17 @@ def create(
     if kind not in KINDS:
         raise AsphaltCompositionError(f"Tipo de composição inválido: {kind}.")
     report = build_report(budget)
-    result = next((item for item in report.materials if item.material.code == material_code), None)
-    if result is None:
-        raise AsphaltCompositionError(f"{material_code} não é um material asfáltico com preço da ANP.")
-    material = result.material
+    linked = next((item for item in report.materials if item.material.code == material_code), None)
+    if linked is None:
+        raise AsphaltCompositionError(
+            f"{material_code} não está vinculado a um produto da ANP neste orçamento (Vínculo SICRO → ANP)."
+        )
+    material = linked.material
     origin = None
     if kind == TRANSPORT:
-        origin = _origin_with_freight(result)
+        origin = _origin_with_freight(linked.result)
         if origin is None:
-            raise AsphaltCompositionError(_why_no_freight(result), conflict=True)
+            raise AsphaltCompositionError(_why_no_freight(linked), conflict=True)
 
     warnings: list[str] = []
     if kind == ACQUISITION and not budget.input_substitutions.filter(group="MA", sicro_code=material.code).exists():

@@ -1,8 +1,11 @@
 """UC-11: materiais asfálticos do orçamento.
 
 GET   budgets/<id>/asphalt-materials          preço posto na obra de cada
-                                              material SICRO com preço da
-                                              ANP, por origem, e a adotada
+                                              produto da ANP vinculado no
+                                              orçamento (products), por origem,
+                                              e a adotada; os materiais do SICRO
+                                              vinculados (materials), com o
+                                              preço nas composições
 PATCH budgets/<id>/asphalt-materials          {"budget_bdi_id", "adjustment_index_id",
                                                "destination", "destination_latitude",
                                                "destination_longitude", "route_factor"}
@@ -19,7 +22,8 @@ PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
                    "km_pv": "180.5", "km_fo": "0"}]}
       Rota sem distâncias é apagada.
 
-Por material e origem (asphalt/domain.py):
+O vínculo material SICRO → produto ANP é do usuário (app anp,
+budgets/<id>/anp-materials). Por produto da ANP e origem (asphalt/domain.py):
 
     preço ANP (R$/t, UF da origem, último mês até a data-base) × reajuste
       ÷ (1 − ICMS da UF da origem) × (1 + BDI)          = preço com tributos
@@ -184,10 +188,10 @@ def _result(item) -> dict:
     }
 
 
-def _composition(material, substitution) -> dict:
+def _composition(linked, substitution) -> dict:
     """Preço do material nas composições (ANP + ICMS, sem BDI e frete) e a
     substituição do item do SICRO, se houver."""
-    price = composition_price(material)
+    price = composition_price(linked)
     return {
         "composition_price": _text(price.price),
         "composition_origin": price.origin_name,
@@ -286,18 +290,32 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
         "origins": [
             _origin(origin, _destination(report.config), report.config.route_factor) for origin in report.origins
         ],
+        # Cálculo por produto da ANP (vinculado a material do SICRO no orçamento).
+        "products": [
+            {
+                "id": item.product.id,
+                "name": item.product.name,
+                "unit": item.product.unit,
+                "sicro_codes": list(item.sicro_codes),
+                "adopted_origin_id": item.adopted.origin.id if item.adopted else None,
+                "adopted_price": _text(item.adopted.delivered_price) if item.adopted else None,
+                "origins": [_result(result) for result in item.origins],
+            }
+            for item in report.products
+        ],
+        # Materiais do SICRO vinculados: preço nas composições, substituição e composições próprias.
         "materials": [
             {
-                "code": material.material.code,
-                "description": material.material.description,
-                "unit": material.material.unit,
-                "adopted_origin_id": material.adopted.origin.id if material.adopted else None,
-                "adopted_price": _text(material.adopted.delivered_price) if material.adopted else None,
-                **_composition(material, substitutions.get(material.material.code)),
-                "own_composition": _own_composition(records.get(material.material.code), used),
-                "origins": [_result(item) for item in material.origins],
+                "code": linked.material.code,
+                "description": linked.material.description,
+                "unit": linked.material.unit,
+                "anp_product_id": linked.product.id,
+                "anp_product_name": linked.product.name,
+                "adopted_origin_id": linked.result.adopted.origin.id if linked.result.adopted else None,
+                **_composition(linked, substitutions.get(linked.material.code)),
+                "own_composition": _own_composition(records.get(linked.material.code), used),
             }
-            for material in report.materials
+            for linked in report.materials
         ],
         "messages": report.messages + _suggestion_messages(report),
         **(extra or {}),

@@ -119,15 +119,9 @@ def _sicro_composition(budget: Budget, code: str):
     return None, None
 
 
-def _asphalt_material(code: str):
-    """O material asfáltico (código SICRO) no pricebook-engine: (material, erro)."""
-    from asphalt.application import get_asphalt_prices
-
-    try:
-        materials = get_asphalt_prices().materials()
-    except PricebookError as exc:
-        return None, str(exc)
-    return next((item for item in materials if item.code == code), None), None
+def _asphalt_material(budget: Budget, code: str):
+    """O material asfáltico (código SICRO) vinculado a produto da ANP no orçamento (app anp)."""
+    return budget.anp_materials.filter(sicro_code=code).first()
 
 
 def _conflict(budget: Budget, group: str, code: str):
@@ -225,14 +219,15 @@ def budget_input_substitutions(request, budget_id):
         updated_by_user_id=principal(request).user_id,
     )
     if source == Source.ASPHALT:
-        material, error = _asphalt_material(sicro_code)
-        if error:
-            return Response({"detail": f"pricebook-engine indisponível: {error}"}, status=status.HTTP_502_BAD_GATEWAY)
+        material = _asphalt_material(budget, sicro_code)
         if material is None:
-            return _error("sicro_code", f"{sicro_code} não é material asfáltico do pricebook-engine.")
-        row.sicro_description = row.sicro_description or material.description
-        row.sicro_unit = row.sicro_unit or material.unit
-        row.description = f"{material.description} (ANP + ICMS)"[:250]
+            return _error(
+                "sicro_code",
+                f"{sicro_code} não está vinculado a produto da ANP neste orçamento (Materiais asfálticos).",
+            )
+        row.sicro_description = row.sicro_description or material.sicro_description
+        row.sicro_unit = row.sicro_unit or material.sicro_unit
+        row.description = f"{material.sicro_description} (ANP + ICMS)"[:250]
     elif group == Group.MATERIAL:
         price, error = _sicro_material(budget, sicro_code)
         if price is None and error is None:

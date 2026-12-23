@@ -650,28 +650,26 @@ def _asphalt(sheet: Sheet, data: ReportData) -> None:
         value_column=3,
     )
     origins = {origin["id"]: origin for origin in screen.get("origins") or []}
-    sheet.heading("Materiais")
+    sheet.heading("Materiais do SICRO (vínculo com a ANP)")
     sheet.table(
-        [Col("Código"), Col("Descrição"), Col("Unidade"), Col("Preço nas composições (R$)", "money"),
-         Col("Origem do preço"), Col("Origem adotada"), Col("Preço posto obra (R$)", "money"),
-         Col("Composições próprias")],
-        [[material.get("code"), material.get("description"), material.get("unit"), material.get("composition_price"),
-          material.get("composition_origin") or material.get("composition_error"),
-          (origins.get(material.get("adopted_origin_id")) or {}).get("name"), material.get("adopted_price"),
+        [Col("Código"), Col("Descrição"), Col("Unidade"), Col("Produto ANP"),
+         Col("Preço nas composições (R$)", "money"), Col("Origem do preço"), Col("Composições próprias")],
+        [[material.get("code"), material.get("description"), material.get("unit"), material.get("anp_product_name"),
+          material.get("composition_price"), material.get("composition_origin") or material.get("composition_error"),
           _own_codes(material.get("own_composition"))] for material in screen.get("materials") or []],
     )
-    sheet.heading("Preço por origem")
+    sheet.heading("Preço por produto da ANP e origem (R$/t)")
     rows = []
-    for material in screen.get("materials") or []:
-        for result in material.get("origins") or []:
+    for product in screen.get("products") or []:
+        for result in product.get("origins") or []:
             rows.append([
-                material.get("code"), (origins.get(result.get("origin_id")) or {}).get("name"), result.get("anp_month"),
+                product.get("name"), (origins.get(result.get("origin_id")) or {}).get("name"), result.get("anp_month"),
                 result.get("anp_price"), result.get("adjustment_factor"), result.get("icms"),
                 result.get("price_with_taxes"), result.get("freight"), result.get("freight_with_taxes"),
                 result.get("delivered_price"), "Sim" if result.get("adopted") else "", result.get("error"),
             ])
     sheet.table(
-        [Col("Material"), Col("Origem"), Col("Mês ANP"), Col("Preço ANP (R$)", "money"), Col("Reajuste", "coef"),
+        [Col("Produto ANP"), Col("Origem"), Col("Mês ANP"), Col("Preço ANP (R$)", "money"), Col("Reajuste", "coef"),
          Col("ICMS (%)", "pct"), Col("Preço c/ impostos (R$)", "money"), Col("Frete (R$)", "money"),
          Col("Frete c/ impostos (R$)", "money"), Col("Posto obra (R$)", "money"), Col("Adotada"), Col("Observação")],
         rows,
