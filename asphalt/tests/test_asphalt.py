@@ -645,8 +645,8 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         self.assertEqual(created["warnings"], [])
 
         transport, rows = self.structure("PC-0001")
-        # O nome não leva a origem; o frete da portaria é um insumo próprio (t).
-        self.assertEqual(transport.description, "Transporte de Cimento asfáltico CAP 50/70")
+        # O nome leva a descrição da ANP, sem a origem; o frete da portaria é um insumo próprio (t).
+        self.assertEqual(transport.description, "Transporte de CAP 50/70")
         self.assertEqual((transport.unit, transport.production), ("t", D("1")))
         self.assertEqual(rows, [("MA", "PM-0001", "t", D("1"))])
         freight = OwnItem.objects.get(code="PM-0001")
@@ -656,7 +656,7 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         )
         self.assertEqual(
             freight.description,
-            "Frete de CAP 50/70 (Portaria DNIT 1977/2017)",
+            "Frete de CAP 50/70 (ANP) - Portaria DNIT 1977/2017",
         )
 
         composition = self.service.compositions.get()
@@ -719,9 +719,11 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         self.assertTrue(any("Substituir" in message for message in created["warnings"]))
 
         acquisition, rows = self.structure("PC-0002")
-        self.assertEqual(acquisition.description, "Aquisição de Cimento asfáltico CAP 50/70")
+        self.assertEqual(acquisition.description, "Aquisição de CAP 50/70")
         self.assertEqual((acquisition.unit, acquisition.production), ("t", D("1")))
         self.assertEqual(rows, [("MA", "M0104", "t", D("1"))])
+        # O material leva a descrição da ANP.
+        self.assertEqual(acquisition.composition_items.get().description, "CAP 50/70 (ANP) - SICRO M0104")
         composition = acquisition_service.compositions.get()
         self.assertEqual((composition.composition_id, composition.budget_bdi_id), ("PC-0002", materials_bdi.pk))
         # O transporte continua no serviço dele.
@@ -733,7 +735,7 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
     def test_aquisicao_nao_precisa_de_frete(self):
         response = self.create(kind="ACQUISITION")
         self.assertEqual(response.status_code, 201, response.content)
-        self.assertEqual(self.structure("PC-0001")[0].description, "Aquisição de Cimento asfáltico CAP 50/70")
+        self.assertEqual(self.structure("PC-0001")[0].description, "Aquisição de CAP 50/70")
 
     def test_criar_de_novo_atualiza_o_transporte_e_o_nome(self):
         from own_items.models import OwnItem
@@ -749,7 +751,7 @@ class AsphaltCompositionTests(AsphaltCompositionBase):
         # O mesmo insumo de frete.
         self.assertEqual(rows, [("MA", "PM-0001", "t", D("1"))])
         self.assertEqual(OwnItem.objects.filter(kind="MA").count(), 1)
-        self.assertEqual(transport.description, "Transporte de Cimento asfáltico CAP 50/70")
+        self.assertEqual(transport.description, "Transporte de CAP 50/70")
         composition = self.service.compositions.get()
         self.assertEqual(composition.factor, D("0.06"))
 

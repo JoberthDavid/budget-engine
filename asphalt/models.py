@@ -101,11 +101,11 @@ class AsphaltComposition(models.Model):
     independentes, cada uma no serviço, com o fator e o BDI que o usuário
     escolher:
 
-    - acquisition: "Aquisição de <material>" (unidade do material), o
-      material do SICRO (1 unidade), que vale o preço da substituição
-      (ANP + ICMS) quando houver;
-    - transport: "Transporte de <material>" (t), as composições de
-      transporte do SICRO por via × km da origem adotada.
+    - acquisition: "Aquisição de <descrição da ANP>" (unidade do material),
+      o material do SICRO (1 unidade, com a descrição da ANP), que vale o
+      preço da substituição (ANP + tributos) quando houver;
+    - transport: "Transporte de <descrição da ANP>" (t), o insumo próprio
+      freight_item "Frete de <descrição da ANP>" (Portaria DNIT 1977/2017).
 
     combined guarda a antiga principal "Fornecimento e transporte de
     <material>" (material + transporte) de registros anteriores; não é

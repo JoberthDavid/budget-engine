@@ -4,10 +4,10 @@ Na tela dos materiais asfálticos, o usuário escolhe um material da tela e
 o tipo da composição; cada uma é principal e entra num serviço do
 orçamento (existente ou novo) com o fator e o BDI informados:
 
-- "Aquisição de <descrição do material>" (unidade do material, produção
+- "Aquisição de <descrição da ANP do produto vinculado>" (unidade do material, produção
   1): o material do SICRO (1 unidade). Vale o preço do SICRO ou o da
   substituição do orçamento (ANP + ICMS, Cotações);
-- "Transporte de <descrição do material>" (t, produção 1): o frete da
+- "Transporte de <descrição da ANP do produto vinculado>" (t, produção 1): o frete da
   Portaria DNIT 1977/2017 da origem adotada, como um insumo próprio
   (material, t, quantidade 1) cujo preço é recalculado a cada cálculo do
   orçamento: equação tarifária × reajuste de Pavimentação + pedágio, com
@@ -64,8 +64,9 @@ def _why_no_freight(linked) -> str:
 
 
 def freight_description(linked) -> str:
-    """Nome do insumo de frete: sem origem e km, que mudam com a adoção."""
-    return f"Frete de {linked.product.name} ({PORTARIA})"[:250]
+    """Nome do insumo de frete: a descrição da ANP, sem origem e km, que
+    mudam com a adoção."""
+    return f"Frete de {linked.product.name} (ANP) - {PORTARIA}"[:250]
 
 
 def _new_item(project, kind, description, unit, user_id) -> OwnItem:
@@ -102,17 +103,25 @@ TRANSPORT = "TRANSPORT"
 KINDS = (ACQUISITION, TRANSPORT)
 
 
-def composition_name(kind: str, material) -> str:
+def composition_name(kind: str, product_name: str) -> str:
+    """"Aquisição de " ou "Transporte de " + a descrição da ANP do produto
+    vinculado ao material."""
     prefix = "Aquisição de " if kind == ACQUISITION else "Transporte de "
-    return (prefix + material.description)[:250]
+    return (prefix + product_name)[:250]
 
 
-def _acquisition_rows(material) -> list[dict]:
+def material_description(linked) -> str:
+    """O material do SICRO na aquisição, com a descrição da ANP."""
+    return f"{linked.product.name} (ANP) - SICRO {linked.material.code}"
+
+
+def _acquisition_rows(linked) -> list[dict]:
+    material = linked.material
     return [
         {
             "input_group": "MA",
             "code": material.code,
-            "description": material.description[:500],
+            "description": material_description(linked)[:500],
             "unit": material.unit,
             "quantity": Decimal(1),
             "input_use": None,
@@ -163,7 +172,7 @@ def create(
             "calculado (ANP + ICMS + PIS + COFINS)."
         )
 
-    name = composition_name(kind, material)
+    name = composition_name(kind, linked.product.name)
     unit = material.unit if kind == ACQUISITION else "t"
     with transaction.atomic():
         record = AsphaltComposition.objects.select_for_update().filter(
@@ -179,7 +188,7 @@ def create(
         else:
             _refresh(item, name, unit, user_id)
         if kind == ACQUISITION:
-            own_compositions.replace_items(item, _acquisition_rows(material))
+            own_compositions.replace_items(item, _acquisition_rows(linked))
         else:
             freight_name = freight_description(linked)
             freight = record.freight_item

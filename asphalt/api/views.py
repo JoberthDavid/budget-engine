@@ -16,9 +16,9 @@ POST  budgets/<id>/asphalt-materials/compositions
       {"material_code", "kind": "ACQUISITION" | "TRANSPORT", "factor",
        "budget_bdi_id", e "service_id" ou
        "new_service": {"code", "description", "unit", "quantity"}}:
-      cria (ou atualiza) "Aquisição de <material>" (o material) ou
-      "Transporte de <material>" (o transporte calculado da origem
-      adotada) e a põe no serviço com o fator e o BDI
+      cria (ou atualiza) "Aquisição de <descrição da ANP>" (o material)
+      ou "Transporte de <descrição da ANP>" (o frete da portaria da
+      origem adotada) e a põe no serviço com o fator e o BDI
       (asphalt/compositions.py)
 PUT   budgets/<id>/asphalt-materials/routes   km de cada origem até a obra:
       {"routes": [{"origin_id": 3, "km_ln": "0", "km_rp": "12",
