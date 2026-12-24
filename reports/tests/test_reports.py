@@ -428,3 +428,98 @@ class ReportAPITests(ReportBase):
             report = self.generate([])
         self.assertEqual(report["status"], "FAILED")
         self.assertEqual(report["progress"], "disco cheio")
+
+
+SITE_MAP = {
+    "budget_id": 1,
+    "site": {"latitude": "-15.780000", "longitude": "-47.930000"},
+    "ner": {
+        "calculation_id": 1, "ner": 4, "latitude": "-15.780000", "longitude": "-47.930000",
+        "stations": [{"code": "ST1", "name": "Estação 1", "latitude": "-15.70", "longitude": "-47.90",
+                      "nere": "4.30", "distance_km": "9.4"}],
+    },
+    "origins": [
+        {"id": index, "name": f"Origem {index}", "kind": kind, "municipality": "Cidade", "uf": "GO",
+         "latitude": lat, "longitude": lon, "straight_km": None}
+        for index, (kind, lat, lon) in enumerate(
+            (("refinaria", "-19.97", "-44.09"), ("distribuidora", "-16.68", "-49.25"),
+             ("distribuidora", "-15.60", "-47.70"), ("refinaria", "-23.00", "-46.00")), start=1)
+    ],
+    "messages": [],
+}
+
+
+class ChartsAndMapsTests(ReportBase):
+    """Gráficos das curvas ABC e da curva S e mapas do canteiro (xlsx.build direto)."""
+
+    def build(self, sections, screens):
+        from reports import xlsx
+
+        data = collect.ReportData(budget=self.budget, sections=["summary", "spreadsheet", *sections], screens=screens)
+        return load_workbook(BytesIO(xlsx.build(data)))
+
+    def test_graficos_das_curvas_abc_e_curva_s(self):
+        items = [{"order": index, "composition_id": f"P{index}", "total_cost": str(100 - index * 10),
+                  "participation": "10", "accumulated_participation": str(min(100, index * 30)),
+                  "classification": "A"} for index in range(1, 5)]
+        inputs = {"groups": [
+            {"group": group, "total_cost": "10", "items": [
+                {"order": n, "code": f"{group}{n}", "total_cost": "1", "accumulated_participation": str(n * 50)}
+                for n in (1, 2)]}
+            for group in ("MA", "MO", "EQ")]}
+        schedule = {"schedule": {
+            "months": [{"label": "01/2026"}, {"label": "02/2026"}],
+            "services": [{"code": "S1", "description": "Serviço 1", "percentages": ["40", "60"],
+                          "values": ["400", "600"], "total_value": "1000"}],
+            "totals": {"total_value": "1000", "monthly_percentages": ["40", "60"], "monthly_values": ["400", "600"],
+                       "accumulated_percentages": ["40", "100"], "accumulated_values": ["400", "1000"]},
+        }}
+        book = self.build(["abc_services", "abc_inputs", "schedule"], {
+            "abc_services": {"classes": [{"classification": "A", "count": 4, "total_cost": "300",
+                                          "participation": "100"}], "items": items},
+            "abc_inputs": inputs,
+            "schedule": schedule,
+        })
+        self.assertEqual(len(book["ABC composições"]._charts), 2)
+        self.assertEqual(len(book["ABC insumos"]._charts), 1)
+        cronograma = book["Cronograma"]
+        self.assertEqual(len(cronograma._charts), 1)
+        rows = [row for row in cronograma.iter_rows(values_only=True)]
+        self.assertIn("Curva S", [row[0] for row in rows])
+        self.assertEqual(next(row for row in rows if row[0] == "02/2026")[:3], ("02/2026", 60, 100))
+
+    def test_mapa_do_canteiro_nos_asfalticos_e_no_canteiro(self):
+        canteiro = {"nature_label": "Conservação rodoviária", "duration_months": 12, "covered_area_m2": "14.64",
+                    "installations": [{"installation_name": "Escritório", "container_code": "C1",
+                                       "container_description": "Contêiner", "unit_area_m2": "14.64",
+                                       "quantity": "1", "total_area_m2": "14.64"}], "composition": {}}
+        book = self.build(["canteiro", "asphalt"], {
+            "canteiro": {"canteiro": canteiro, "site_map": SITE_MAP},
+            "asphalt": {"site_map": SITE_MAP},
+        })
+        for title in ("Canteiro", "Asfálticos"):
+            sheet = book[title]
+            self.assertEqual(len(sheet._images), 1, title)
+            rows = [row for row in sheet.iter_rows(values_only=True)]
+            nearest = [row[0] for row in rows if str(row[0]).startswith("Origem ")]
+            # As 3 mais próximas, da mais perto à mais longe.
+            self.assertEqual(nearest, ["Origem 3", "Origem 2", "Origem 1"])
+        self.assertIn("Escritório", [row[0] for row in book["Canteiro"].iter_rows(values_only=True)])
+
+        moved = {**SITE_MAP, "site": {"latitude": None, "longitude": None}}
+        sheet = self.build(["canteiro"], {"canteiro": {"canteiro": None, "site_map": moved}})["Canteiro"]
+        texts = [row[0] for row in sheet.iter_rows(values_only=True)]
+        self.assertIn("O ponto do canteiro de obras não foi marcado no mapa.", texts)
+        self.assertEqual(len(sheet._images), 0)
+
+    def test_mapa_desenha_o_canteiro_e_as_origens(self):
+        from PIL import Image
+
+        from reports import xlsx
+        from reports.ner_map import MapLegend, render_map
+
+        center, points, nearest = xlsx._site_points(SITE_MAP)
+        self.assertEqual([point.kind for point in points if point.line], ["station", "distribuidora",
+                                                                          "distribuidora", "refinaria"])
+        png = render_map(center, "Canteiro de obras", points, [MapLegend("refinaria", "Refinaria", "#C2620A")])
+        self.assertEqual(Image.open(BytesIO(png)).size, (1200, 800))

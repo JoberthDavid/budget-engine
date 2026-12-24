@@ -17,6 +17,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.hyperlink import Hyperlink
+from openpyxl.chart import BarChart, LineChart, Reference, ScatterChart, Series
 from openpyxl.worksheet.pagebreak import Break
 
 from app.models import Budget
@@ -708,17 +709,79 @@ def _bdi(sheet: Sheet, data: ReportData) -> None:
     sheet.widths([30, 50, 18, 14, 14])
 
 
+# Gráficos (openpyxl): séries em cores validadas para daltonismo (com
+# legenda quando há mais de uma), linhas finas e grade discreta.
+CHART_COLORS = ("2F75B5", "C2620A", "2E8B57")
+CHART_ROWS = 20  # linhas ocupadas por um gráfico de 9 cm
+CHART_WIDTH_CM = 24
+CHART_HEIGHT_CM = 9
+
+
+def _style_chart(chart, title: str, x_title: str, y_title: str) -> None:
+    chart.title = title
+    chart.x_axis.title = x_title
+    chart.y_axis.title = y_title
+    chart.width, chart.height = CHART_WIDTH_CM, CHART_HEIGHT_CM
+    chart.y_axis.majorGridlines.spPr = None
+    chart.x_axis.delete = False
+    chart.y_axis.delete = False
+    chart.legend.position = "b"
+
+
+def _line(series, color: str, *, dash: str | None = None) -> None:
+    series.graphicalProperties.line.solidFill = color
+    series.graphicalProperties.line.width = 22000  # ~1,75 pt
+    if dash:
+        series.graphicalProperties.line.dashStyle = dash
+    series.marker.symbol = "none"
+    series.smooth = False
+
+
+def _place_chart(sheet: Sheet, chart, column: int = 1) -> None:
+    sheet.ws.add_chart(chart, f"{get_column_letter(column)}{sheet.row}")
+    sheet.row += CHART_ROWS
+
+
+def _abc_curve_chart(title: str, curves: list[tuple[str, int, int, int, int]]):
+    """Curva ABC: participação acumulada (%) pela ordem do item, uma série
+    por tabela (nome, aba, linha do cabeçalho, quantidade, coluna da ordem
+    e coluna da acumulada estão em `curves`)."""
+    chart = ScatterChart()
+    _style_chart(chart, title, "Ordem do item (do maior custo ao menor)", "Participação acumulada (%)")
+    chart.style = 13
+    chart.y_axis.scaling.min = 0
+    chart.y_axis.scaling.max = 100
+    chart.y_axis.majorUnit = 20
+    chart.x_axis.scaling.min = 0
+    for index, (name, ws, header, count, order_col, accumulated_col) in enumerate(curves):
+        xs = Reference(ws, min_col=order_col, min_row=header + 1, max_row=header + count)
+        ys = Reference(ws, min_col=accumulated_col, min_row=header + 1, max_row=header + count)
+        series = Series(ys, xs, title=name)
+        _line(series, CHART_COLORS[index % len(CHART_COLORS)], dash=("dash" if index == 2 else None))
+        chart.series.append(series)
+    if len(curves) == 1:
+        chart.legend = None
+    return chart
+
+
 def _abc_services(sheet: Sheet, data: ReportData) -> None:
     sheet.title("Curva ABC das composições", "Limites padrão: A até 80 %, B até 95 %")
     if _error(sheet, data, "abc_services"):
         return
     curve = data.screens.get("abc_services") or {}
-    sheet.table(
+    classes = curve.get("classes") or []
+    classes_header = sheet.table(
         [Col("Classe"), Col("Quantidade de composições", "int"), Col("Custo (R$)", "money"), Col("Participação (%)", "pct")],
         [[item.get("classification"), item.get("count"), item.get("total_cost"), item.get("participation")]
-         for item in curve.get("classes") or []],
+         for item in classes],
         total=["Total", curve.get("composition_count"), curve.get("total_cost"), "100"],
     )
+    items = curve.get("items") or []
+    chart_row = None
+    if items:
+        sheet.heading("Gráficos")
+        chart_row = sheet.row
+        sheet.row += CHART_ROWS
     descriptions = {item.code: item.description for item in data.compositions}
     header = sheet.table(
         [Col("Ordem", "int"), Col("Composição"), Col("Descrição"), Col("Data-base ref."), Col("Quantidade", "qty"),
@@ -727,10 +790,35 @@ def _abc_services(sheet: Sheet, data: ReportData) -> None:
         [[item.get("order"), item.get("composition_id"), descriptions.get(item.get("composition_id"), ""),
           item.get("reference_base_date"), item.get("quantity"), item.get("unit_cost"), item.get("total_cost"),
           item.get("total_price"), item.get("participation"), item.get("accumulated_participation"),
-          item.get("classification"), ", ".join(item.get("service_codes") or [])] for item in curve.get("items") or []],
+          item.get("classification"), ", ".join(item.get("service_codes") or [])] for item in items],
     )
     sheet.repeat_header(header, 2)
+    if chart_row is not None:
+        end = sheet.row
+        sheet.row = chart_row
+        curve_chart = _abc_curve_chart("Curva ABC das composições", [("Composições", sheet.ws, header, len(items), 1, 10)])
+        curve_chart.width = 16
+        sheet.ws.add_chart(curve_chart, f"A{chart_row}")
+        if classes:
+            sheet.ws.add_chart(_abc_classes_chart(sheet.ws, classes_header, len(classes)), f"E{chart_row}")
+        sheet.row = end
     sheet.widths([8, 14, 50, 13, 14, 16, 18, 18, 14, 14, 8, 30])
+
+
+def _abc_classes_chart(ws, header: int, count: int):
+    """Custo por classe (A, B, C), em barras."""
+    chart = BarChart()
+    chart.type = "col"
+    _style_chart(chart, "Custo por classe (R$)", "Classe", "Custo (R$)")
+    chart.width = 12
+    chart.gapWidth = 80
+    chart.add_data(Reference(ws, min_col=3, min_row=header, max_row=header + count), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=header + 1, max_row=header + count))
+    chart.series[0].graphicalProperties.solidFill = CHART_COLORS[0]
+    chart.series[0].graphicalProperties.line.noFill = True
+    chart.y_axis.numFmt = "#,##0"
+    chart.legend = None
+    return chart
 
 
 def _abc_inputs(sheet: Sheet, data: ReportData) -> None:
@@ -749,8 +837,17 @@ def _abc_inputs(sheet: Sheet, data: ReportData) -> None:
         value_column=5,
     )
     names = {"MA": "Materiais", "MO": "Mão de obra", "EQ": "Equipamentos"}
+    groups = [group for group in curve.get("groups") or [] if group.get("items")]
+    chart_row = None
+    if groups:
+        sheet.heading("Gráfico")
+        chart_row = sheet.row
+        sheet.row += CHART_ROWS
+    curves = []
     for group in curve.get("groups") or []:
         sheet.heading(f"{names.get(group['group'], group['group'])} — R$ total")
+        if group.get("items"):
+            curves.append((names.get(group["group"], group["group"]), sheet.ws, sheet.row, len(group["items"]), 1, 9))
         sheet.table(
             [Col("Ordem", "int"), Col("Código"), Col("Descrição"), Col("Unidade"), Col("Quantidade", "qty"),
              Col("Preço unitário (R$)", "money"), Col("Custo total (R$)", "money"), Col("Participação (%)", "pct"),
@@ -762,6 +859,8 @@ def _abc_inputs(sheet: Sheet, data: ReportData) -> None:
             total=["", "", "Total", "", None, None, group.get("total_cost"), "100", None, ""],
         )
     sheet.note("Equipamentos: preço unitário produtivo; o custo total soma as horas produtivas e improdutivas.")
+    if chart_row is not None and curves:
+        sheet.ws.add_chart(_abc_curve_chart("Curva ABC dos insumos, por grupo", curves), f"A{chart_row}")
     sheet.widths([8, 14, 55, 9, 16, 16, 18, 14, 14, 8])
 
 
@@ -873,8 +972,56 @@ def _schedule(sheet: Sheet, data: ReportData) -> None:
     # Muitos meses: sem encolher para caber; código e descrição repetem
     # em cada página.
     sheet.ws.print_title_cols = "A:B"
+    if totals and months:
+        _s_curve(sheet, months, totals)
     _issues(sheet, screen.get("issues"))
     sheet.widths([14, 50, 9, 14, 18] + [12, 16] * len(months))
+
+
+def _s_curve(sheet: Sheet, months: list[dict], totals: dict) -> None:
+    """Curva S: execução no mês (barras) e acumulada (linha), em % do valor
+    total, num só eixo; a tabela ao lado é a fonte do gráfico."""
+    sheet.blank()
+    sheet.ws.row_breaks.append(Break(id=sheet.row - 1))
+    sheet.heading("Curva S")
+    monthly = totals.get("monthly_percentages") or []
+    accumulated = totals.get("accumulated_percentages") or []
+    monthly_values = totals.get("monthly_values") or []
+    accumulated_values = totals.get("accumulated_values") or []
+    rows = [
+        [month.get("label"), monthly[index] if index < len(monthly) else None,
+         accumulated[index] if index < len(accumulated) else None,
+         monthly_values[index] if index < len(monthly_values) else None,
+         accumulated_values[index] if index < len(accumulated_values) else None]
+        for index, month in enumerate(months)
+    ]
+    header = sheet.table(
+        [Col("Mês"), Col("No mês (%)", "pct"), Col("Acumulado (%)", "pct"), Col("No mês (R$)", "money"),
+         Col("Acumulado (R$)", "money")],
+        rows,
+    )
+    ws, count = sheet.ws, len(rows)
+    categories = Reference(ws, min_col=1, min_row=header + 1, max_row=header + count)
+    bars = BarChart()
+    bars.type = "col"
+    _style_chart(bars, "Curva S — execução física-financeira (%)", "Mês", "% do valor total")
+    bars.gapWidth = 60
+    bars.add_data(Reference(ws, min_col=2, min_row=header, max_row=header + count), titles_from_data=True)
+    bars.set_categories(categories)
+    bars.series[0].graphicalProperties.solidFill = "9DC3E6"
+    bars.series[0].graphicalProperties.line.noFill = True
+    line = LineChart()
+    line.add_data(Reference(ws, min_col=3, min_row=header, max_row=header + count), titles_from_data=True)
+    line.set_categories(categories)
+    _line(line.series[0], CHART_COLORS[0])
+    bars.y_axis.scaling.min = 0
+    bars.y_axis.scaling.max = 100
+    bars.y_axis.majorUnit = 20
+    # Mesmo eixo de % para as duas séries (sem segundo eixo).
+    line.y_axis.axId = bars.y_axis.axId
+    bars += line
+    sheet.ws.add_chart(bars, f"A{sheet.row}")
+    sheet.row += CHART_ROWS
 
 
 def _mobilization(sheet: Sheet, data: ReportData) -> None:
@@ -977,7 +1124,160 @@ def _asphalt(sheet: Sheet, data: ReportData) -> None:
     )
     for message in screen.get("messages") or []:
         sheet.note(message)
+    _site_map_section(sheet, screen.get("site_map"))
     sheet.widths([14, 45, 12, 16, 16, 30, 18, 18, 18, 14, 14, 18, 18, 10, 40])
+
+
+def _canteiro(sheet: Sheet, data: ReportData) -> None:
+    sheet.title("Instalação de canteiro", "Manual de Custos de Infraestrutura de Transportes, Vol. 06 (3.6.4)")
+    if _error(sheet, data, "canteiro"):
+        return
+    screen = data.screens.get("canteiro") or {}
+    canteiro = screen.get("canteiro")
+    if not canteiro:
+        sheet.note("O orçamento não tem canteiro gravado.")
+        _site_map_section(sheet, screen.get("site_map"))
+        sheet.widths([44, 30, 18, 14, 16])
+        return
+    sources = {"SNV": "domínios do SNV", "MANUAL": "informada", "EXTENSION": "extensão ÷ 100 km"}
+    sheet.heading("Parâmetros")
+    sheet.pairs(
+        [
+            ("Natureza do canteiro", canteiro.get("nature_label") or canteiro.get("nature")),
+            ("Prazo da obra (P, meses)", canteiro.get("duration_months"), "int"),
+            (f"Extensão do segmento (km, {sources.get(canteiro.get('segment_length_source'), '—')})",
+             canteiro.get("segment_length_km"), "km"),
+            (f"Coeficiente de proporcionalidade (Cp, {sources.get(canteiro.get('cp_source'), '—')})",
+             canteiro.get("cp"), "coef"),
+            ("Relação AC / AT", canteiro.get("covered_land_ratio"), "qty"),
+            ("FEAT", canteiro.get("feat"), "qty"),
+            ("k2", canteiro.get("k2"), "qty"),
+            ("Vida útil do contêiner (n, meses)", canteiro.get("container_life_months"), "int"),
+            ("CMCC da UF (R$/m²)", canteiro.get("cmcc"), "money"),
+            ("Fonte do CMCC", canteiro.get("cmcc_source") or "—"),
+            ("Área coberta edificada (AC, m²)", canteiro.get("covered_area_m2"), "money"),
+            ("Área do terreno (AT, m²)", canteiro.get("land_area_m2"), "money"),
+        ]
+    )
+    installations = canteiro.get("installations") or []
+    sheet.heading("Instalações")
+    if installations:
+        sheet.table(
+            [Col("Instalação"), Col("Tipo de contêiner"), Col("Área unitária (m²)", "money"), Col("Quantidade", "qty"),
+             Col("Área total (m²)", "money")],
+            [[item.get("installation_name"), " ".join(filter(None, [item.get("container_code"),
+                                                                    item.get("container_description")])),
+              item.get("unit_area_m2"), item.get("quantity"), item.get("total_area_m2")] for item in installations],
+            total=["Área coberta edificada (AC)", "", None, None, canteiro.get("covered_area_m2")],
+        )
+    else:
+        sheet.note("Nenhuma instalação informada.")
+    composition = canteiro.get("composition") or {}
+    if composition.get("code"):
+        sheet.note(f"Composição no orçamento: {composition.get('code')} — {composition.get('description') or ''}")
+    for problem in composition.get("missing") or []:
+        sheet.note(str(problem))
+    _site_map_section(sheet, screen.get("site_map"))
+    sheet.widths([44, 30, 18, 14, 16])
+
+
+# Origens ligadas ao canteiro no mapa (Portaria DNIT 1977/2017, art. 5º: as 3 mais próximas).
+NEAREST_ORIGINS = 3
+ORIGIN_KINDS = {"refinaria": "Refinaria", "distribuidora": "Distribuidora"}
+
+
+def _site_points(site_map: dict):
+    """Centro (canteiro) e pontos do mapa, como na tela: estações do NER
+    vinculado (no ponto dele) e as origens, com as 3 mais próximas ligadas."""
+    from reports.ner_map import MapPoint, straight_km
+
+    site = site_map.get("site") or {}
+    if site.get("latitude") in (None, "") or site.get("longitude") in (None, ""):
+        return None, [], []
+    center = (float(site["latitude"]), float(site["longitude"]))
+    points = []
+    ner = site_map.get("ner")
+    if ner and abs(float(ner["latitude"]) - center[0]) < 5e-7 and abs(float(ner["longitude"]) - center[1]) < 5e-7:
+        for station in ner.get("stations") or []:
+            points.append(MapPoint(
+                float(station["latitude"]), float(station["longitude"]),
+                f"{station.get('code')} · NERE {str(station.get('nere', '')).replace('.', ',')}", "station",
+                line=True, distance_km=station.get("distance_km"),
+            ))
+    origins = []
+    for origin in site_map.get("origins") or []:
+        if origin.get("latitude") in (None, "") or origin.get("longitude") in (None, ""):
+            continue
+        lat, lon = float(origin["latitude"]), float(origin["longitude"])
+        origins.append((straight_km(center[0], center[1], lat, lon), origin, lat, lon))
+    origins.sort(key=lambda item: item[0])
+    for position, (km, origin, lat, lon) in enumerate(origins):
+        kind = origin.get("kind") if origin.get("kind") in ORIGIN_KINDS else "outra"
+        points.append(MapPoint(lat, lon, origin.get("name") or "", kind, line=position < NEAREST_ORIGINS,
+                               distance_km=km))
+    return center, points, origins[:NEAREST_ORIGINS]
+
+
+def _site_map_section(sheet: Sheet, site_map: dict | None) -> None:
+    """Mapa do canteiro de obras (o mesmo das telas do canteiro, dos
+    asfálticos e do NER), numa página nova, e as origens mais próximas."""
+    if site_map is None:
+        return
+    sheet.blank()
+    sheet.ws.row_breaks.append(Break(id=sheet.row - 1))
+    sheet.heading("Mapa do canteiro de obras")
+    center, points, nearest = _site_points(site_map)
+    if center is None:
+        sheet.note("O ponto do canteiro de obras não foi marcado no mapa.")
+        return
+    from reports.ner_map import openstreetmap_url
+
+    if not _site_map_image(sheet, center, points):
+        sheet.note("O mapa não pôde ser desenhado neste servidor.")
+    sheet.pairs([("Latitude do canteiro", Decimal(str(center[0])), "dec6"),
+                 ("Longitude do canteiro", Decimal(str(center[1])), "dec6")])
+    cell = sheet.ws.cell(sheet.row - 1, 1, "Abrir o canteiro no OpenStreetMap")
+    cell.hyperlink = openstreetmap_url(center[0], center[1])
+    cell.font = LINK
+    sheet.row += 1
+    if nearest:
+        sheet.heading("Origens mais próximas do canteiro (linha reta)")
+        sheet.table(
+            [Col("Origem"), Col("Tipo"), Col("Município/UF"), Col("Distância em linha reta (km)", "km")],
+            [[origin.get("name"), ORIGIN_KINDS.get(origin.get("kind"), origin.get("kind") or "—"),
+              "/".join(filter(None, [origin.get("municipality"), origin.get("uf")])), Decimal(str(round(km, 3)))]
+             for km, origin, _, _ in nearest],
+        )
+    for message in site_map.get("messages") or []:
+        sheet.note(message)
+
+
+def _site_map_image(sheet: Sheet, center, points) -> bool:
+    try:
+        from openpyxl.drawing.image import Image
+
+        from reports.ner_map import (
+            DISTRIBUTOR, OTHER_ORIGIN, REFINERY, STATION, MapLegend, render_map,
+        )
+
+        legend = [
+            MapLegend("station", "Estação pluviométrica (NER)", STATION),
+            MapLegend("refinaria", "Refinaria", REFINERY),
+            MapLegend("distribuidora", "Distribuidora", DISTRIBUTOR),
+            MapLegend("outra", "Outra origem", OTHER_ORIGIN),
+        ]
+        image = Image(BytesIO(render_map(center, "Canteiro de obras", points, legend)))
+    except Exception:  # noqa: BLE001 - sem Pillow ou dados ruins: a aba sai sem o mapa
+        return False
+    image.width, image.height = SITE_MAP_SIZE
+    sheet.ws.add_image(image, f"A{sheet.row}")
+    sheet.row += SITE_MAP_ROWS
+    return True
+
+
+# Mapa do canteiro: cabe numa página em paisagem com o título da aba.
+SITE_MAP_SIZE = (840, 560)
+SITE_MAP_ROWS = 29
 
 
 def _own_codes(own) -> str:
@@ -1244,6 +1544,7 @@ SHEETS = {
     "abc_inputs": ("ABC insumos", _abc_inputs),
     "schedule": ("Cronograma", _schedule),
     "mobilization": ("Mobilização", _mobilization),
+    "canteiro": ("Canteiro", _canteiro),
     "asphalt": ("Asfálticos", _asphalt),
     "transports": ("Transportes", _transports),
     "fit": ("FIT", _fit),

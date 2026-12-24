@@ -1,4 +1,5 @@
-"""Mapa esquemático do cálculo do NER, em PNG, para a aba "NER" do relatório.
+"""Mapas esquemáticos em PNG para o relatório: o do cálculo do NER (aba
+"NER") e o do canteiro de obras (abas "Asfálticos" e "Canteiro").
 
 Desenha o local do orçamento, as estações pluviométricas usadas e a linha de
 cada estação até o local com a distância, sobre uma grade de latitude e
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import math
 import unicodedata
+from dataclasses import dataclass
 from decimal import Decimal
 from io import BytesIO
 
@@ -22,7 +24,11 @@ GRID = "#E2E8F0"
 AXIS_TEXT = "#64748B"
 INK = "#17365D"
 LOCATION = "#123B63"
-STATION = "#2F75B5"
+# Cores das telas (app-budget-site-map).
+STATION = "#35623E"
+REFINERY = "#C2620A"
+DISTRIBUTOR = "#1F6FB2"
+OTHER_ORIGIN = "#667085"
 LINE = "#94A3B8"
 HALO = "#FFFFFF"
 
@@ -109,19 +115,76 @@ def _floor_step(value: float) -> float:
     return power
 
 
-def render(calculation: dict) -> bytes:
-    """PNG do mapa. `calculation` é o cálculo do NER como a API devolve."""
-    from PIL import Image, ImageDraw
+@dataclass(frozen=True)
+class MapPoint:
+    """Ponto do mapa; `line` liga o ponto ao centro, com a distância."""
 
+    latitude: float
+    longitude: float
+    label: str
+    kind: str
+    line: bool = False
+    distance_km: Decimal | float | None = None
+
+
+@dataclass(frozen=True)
+class MapLegend:
+    kind: str
+    label: str
+    color: str
+
+
+def straight_km(lat1, lon1, lat2, lon2) -> float:
+    """Distância em linha reta (haversine, raio de 6.371 km)."""
+    phi1, phi2 = math.radians(float(lat1)), math.radians(float(lat2))
+    dphi, dlambda = phi2 - phi1, math.radians(float(lon2) - float(lon1))
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    return 2 * 6371 * math.asin(math.sqrt(a))
+
+
+def render(calculation: dict) -> bytes:
+    """PNG do mapa do NER. `calculation` é o cálculo do NER como a API devolve."""
     location = calculation["location"]
-    origin = (float(location["latitude"]), float(location["longitude"]))
-    stations = [
-        (item, float(item["latitude"]), float(item["longitude"]))
+    points = [
+        MapPoint(
+            float(item["latitude"]),
+            float(item["longitude"]),
+            f"{item.get('station_code', '')} · NERE {str(item.get('nere', '')).replace('.', ',')}",
+            "station",
+            line=True,
+            distance_km=item.get("distance_km"),
+        )
         for item in calculation.get("stations") or []
     ]
+    name = location.get("name") or "Local do orçamento"
+    return render_map(
+        (float(location["latitude"]), float(location["longitude"])),
+        f"{name} · NER {calculation.get('ner')}",
+        points,
+        [MapLegend("station", "Estação pluviométrica usada", STATION)],
+        center_legend="Local do orçamento",
+    )
 
-    latitudes = [origin[0]] + [lat for _, lat, _ in stations]
-    longitudes = [origin[1]] + [lon for _, _, lon in stations]
+
+def render_map(
+    center: tuple[float, float],
+    center_label: str,
+    points: list[MapPoint],
+    legend: list[MapLegend],
+    *,
+    center_legend: str = "Canteiro de obras",
+) -> bytes:
+    """PNG de um mapa esquemático: o centro, os pontos e as linhas dos
+    pontos ligados até o centro com a distância. O quadro enquadra o centro e
+    os pontos ligados (ou todos, sem ligados); os de fora do quadro ficam de
+    fora do desenho."""
+    from PIL import Image, ImageDraw
+
+    colors = {item.kind: item.color for item in legend}
+    linked = [item for item in points if item.line]
+    framed = linked or points
+    latitudes = [center[0]] + [item.latitude for item in framed]
+    longitudes = [center[1]] + [item.longitude for item in framed]
     # Projeção equirretangular na latitude média: as distâncias na tela ficam
     # proporcionais às do terreno numa região do tamanho de um orçamento.
     scale_x = math.cos(math.radians(sum(latitudes) / len(latitudes)))
@@ -153,6 +216,9 @@ def render(calculation: dict) -> bytes:
     top, bottom = MARGIN, MARGIN + usable_h
     left, right = MARGIN, WIDTH - MARGIN
 
+    def inside(xy) -> bool:
+        return left + 8 <= xy[0] <= right - 8 and top + 8 <= xy[1] <= bottom - 8
+
     # Grade de latitude e longitude.
     lat_min = center_y - (usable_h / 2) / pixels
     lat_max = center_y + (usable_h / 2) / pixels
@@ -174,40 +240,69 @@ def render(calculation: dict) -> bytes:
         value += step_lon
     draw.rectangle([left, top, right, bottom], outline=GRID, width=1)
 
-    # Linhas estação → local; a distância vai no meio da linha quando há
-    # espaço, senão no rótulo da estação.
-    here = point(*origin)
+    # Pontos soltos (sem linha) dentro do quadro, por baixo dos ligados.
+    here = point(*center)
+    for item in points:
+        if item.line:
+            continue
+        x, y = point(item.latitude, item.longitude)
+        if inside((x, y)):
+            draw.ellipse([x - 5, y - 5, x + 5, y + 5], fill=colors.get(item.kind, LINE), outline=HALO, width=2)
+
+    # Linhas ponto → centro; a distância vai no meio da linha quando há
+    # espaço, senão no rótulo do ponto.
     placed = []
-    for item, lat, lon in stations:
-        draw.line([here, point(lat, lon)], fill=LINE, width=2)
-    for item, lat, lon in stations:
-        there = point(lat, lon)
+    for item in linked:
+        draw.line([here, point(item.latitude, item.longitude)], fill=LINE, width=2)
+    for item in linked:
+        there = point(item.latitude, item.longitude)
         length = math.dist(here, there)
-        distance = _km(item["distance_km"])
-        label = f"{item.get('station_code', '')} · NERE {str(item.get('nere', '')).replace('.', ',')}"
+        distance = item.distance_km
+        if distance is None:
+            distance = straight_km(center[0], center[1], item.latitude, item.longitude)
+        distance = _km(round(Decimal(str(distance)), 2))
+        label = item.label
         if length >= 110:
             middle = ((here[0] + there[0]) / 2, (here[1] + there[1]) / 2)
             write(middle, distance, small, fill=AXIS_TEXT, anchor="mm", halo=True)
         else:
             label = f"{label} · {distance}"
-        placed.append((there, label, length))
+        placed.append((there, label, length, colors.get(item.kind, STATION)))
 
-    # Estações (círculos) e local (quadrado), com rótulos.
-    # O local por baixo: uma estação muito próxima continua visível.
+    # Pontos ligados (círculos) e centro (quadrado), com rótulos que não se
+    # sobrepõem: cada rótulo tenta acima, abaixo, à direita e à esquerda do
+    # ponto, depois mais afastado; o nome do centro vai primeiro.
     x, y = here
     draw.rectangle([x - 10, y - 10, x + 10, y + 10], fill=LOCATION, outline=HALO, width=2)
-    for (sx, sy), label, length in placed:
-        draw.ellipse([sx - 7, sy - 7, sx + 7, sy + 7], fill=STATION, outline=HALO, width=2)
-    for (sx, sy), label, length in placed:
-        if length < 60:
-            # Perto do local: rótulo acima, para não cobrir o nome do local.
-            write((sx, min(sy, y) - 16), label, normal, anchor="md", halo=True)
-        elif sy < top + 40:
-            write((sx, sy + 14), label, normal, anchor="ma", halo=True)
-        else:
-            write((sx, sy - 14), label, normal, anchor="md", halo=True)
-    name = location.get("name") or "Local do orçamento"
-    write((x, y + 16), f"{name} · NER {calculation.get('ner')}", bold, anchor="ma", halo=True)
+    for (sx, sy), label, length, color in placed:
+        draw.ellipse([sx - 7, sy - 7, sx + 7, sy + 7], fill=color, outline=HALO, width=2)
+    occupied = [(x - 12, y - 12, x + 12, y + 12)] + [(sx - 9, sy - 9, sx + 9, sy + 9) for (sx, sy), *_ in placed]
+
+    def box(xy, text, font, anchor):
+        left_, top_, right_, bottom_ = draw.textbbox(xy, fonts.text(text), font=font, anchor=anchor)
+        return (left_ - 3, top_ - 2, right_ + 3, bottom_ + 2)
+
+    def free(rect) -> bool:
+        if rect[0] < left or rect[2] > right or rect[1] < top or rect[3] > bottom + 30:
+            return False
+        return not any(rect[0] < o[2] and o[0] < rect[2] and rect[1] < o[3] and o[1] < rect[3] for o in occupied)
+
+    def place(sx, sy, text, font, gap=14):
+        candidates = [((sx, sy - gap), "md"), ((sx, sy + gap), "ma"), ((sx + gap, sy), "lm"), ((sx - gap, sy), "rm")]
+        for step in (1, 2, 3):
+            candidates += [((sx, sy - gap - 22 * step), "md"), ((sx, sy + gap + 22 * step), "ma"),
+                           ((sx + gap, sy - 22 * step), "lm"), ((sx - gap, sy + 22 * step), "rm")]
+        for xy, anchor in candidates:
+            rect = box(xy, text, font, anchor)
+            if free(rect):
+                occupied.append(rect)
+                write(xy, text, font, anchor=anchor, halo=True)
+                return
+        write(candidates[0][0], text, font, anchor=candidates[0][1], halo=True)
+
+    place(x, y, center_label, bold, gap=16)
+    for (sx, sy), label, length, color in placed:
+        place(sx, sy, label, normal)
 
     # Norte.
     nx, ny = right - 30, top + 20
@@ -224,14 +319,22 @@ def render(calculation: dict) -> bytes:
     draw.line([(bx + bar_px, by - 4), (bx + bar_px, by + 6)], fill=INK, width=2)
     write((bx + bar_px / 2, by - 6), _km(bar_km).replace(",00", ""), small, anchor="md", halo=True)
 
-    # Legenda.
+    # Legenda (só o que aparece no mapa).
     ly = bottom + 34
-    draw.rectangle([left, ly, left + 16, ly + 16], fill=LOCATION)
-    write((left + 24, ly + 8), "Local do orçamento", small, anchor="lm")
-    draw.ellipse([left + 200, ly, left + 216, ly + 16], fill=STATION)
-    write((left + 224, ly + 8), "Estação pluviométrica usada", small, anchor="lm")
-    draw.line([(left + 470, ly + 8), (left + 500, ly + 8)], fill=LINE, width=2)
-    write((left + 508, ly + 8), "Distância até o local", small, anchor="lm")
+    lx = left
+    draw.rectangle([lx, ly, lx + 16, ly + 16], fill=LOCATION)
+    write((lx + 24, ly + 8), center_legend, small, anchor="lm")
+    lx += 24 + draw.textlength(fonts.text(center_legend), font=small) + 28
+    kinds = {item.kind for item in points}
+    for item in legend:
+        if item.kind not in kinds:
+            continue
+        draw.ellipse([lx, ly, lx + 16, ly + 16], fill=item.color)
+        write((lx + 24, ly + 8), item.label, small, anchor="lm")
+        lx += 24 + draw.textlength(fonts.text(item.label), font=small) + 28
+    if linked:
+        draw.line([(lx, ly + 8), (lx + 30, ly + 8)], fill=LINE, width=2)
+        write((lx + 38, ly + 8), "Distância em linha reta", small, anchor="lm")
     write((right, ly + 34), "Esquema sem mapa de fundo · graus decimais (WGS 84)", small, fill=AXIS_TEXT, anchor="rm")
 
     output = BytesIO()

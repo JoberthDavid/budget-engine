@@ -89,18 +89,20 @@ def _origins(budget, messages):
     ]
 
 
+def site_map_data(budget) -> dict:
+    """O corpo do GET (também usado no relatório XLSX)."""
+    messages = []
+    return {
+        "budget_id": budget.pk,
+        "site": site_payload(budget),
+        "ner": _ner(budget),
+        "origins": _origins(budget, messages),
+        "messages": messages,
+    }
+
+
 @api_view(["GET"])
 @authentication_classes([ManifoldJWTAuthentication])
 @permission_classes([HasBudgetSiteScope])
 def budget_site_map(request, budget_id):
-    budget = get_object_or_404(Budget, pk=budget_id)
-    messages = []
-    return Response(
-        {
-            "budget_id": budget.pk,
-            "site": site_payload(budget),
-            "ner": _ner(budget),
-            "origins": _origins(budget, messages),
-            "messages": messages,
-        }
-    )
+    return Response(site_map_data(get_object_or_404(Budget, pk=budget_id)))

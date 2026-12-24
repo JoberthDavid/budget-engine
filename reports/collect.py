@@ -29,6 +29,7 @@ SECTIONS = (
     "inputs",
     "schedule",
     "mobilization",
+    "canteiro",
     "asphalt",
     "transports",
     "fit",
@@ -45,7 +46,8 @@ SECTION_LABELS = {
     "inputs": "Custo dos insumos (mão de obra, materiais e equipamentos)",
     "schedule": "Cronograma físico-financeiro",
     "mobilization": "Mobilização e desmobilização",
-    "asphalt": "Materiais asfálticos",
+    "canteiro": "Instalação de canteiro (mapa e áreas)",
+    "asphalt": "Materiais asfálticos (com o mapa)",
     "transports": "Transportes",
     "fit": "FIT",
     "ner": "NER — memória de cálculo (mapa e tabelas)",
@@ -409,9 +411,24 @@ def _mobilization(budget: Budget) -> dict:
 
 def _asphalt(budget: Budget) -> dict:
     from app.api.abc_views import _decimals_as_strings
+    from app.api.site_views import site_map_data
     from asphalt.api.views import _response
 
-    return _decimals_as_strings(dict(_response(budget).data))
+    return _decimals_as_strings({**dict(_response(budget).data), "site_map": site_map_data(budget)})
+
+
+def _canteiro(budget: Budget) -> dict:
+    """Canteiro gravado (parâmetros, áreas e instalações) e o mapa do canteiro."""
+    from app.api.abc_views import _decimals_as_strings
+    from app.api.canteiro_views import _payload
+    from app.api.site_views import site_map_data
+    from app.models import Canteiro
+
+    canteiro = Canteiro.objects.filter(budget=budget).select_related("budget").first()
+    payload = None
+    if canteiro is not None:
+        payload = {**_payload(canteiro), "nature_label": canteiro.get_nature_display()}
+    return _decimals_as_strings({"canteiro": payload, "site_map": site_map_data(budget)})
 
 
 def _transports(budget: Budget) -> dict:
@@ -501,6 +518,7 @@ def collect(budget: Budget, sections: list[str], *, progress: Progress | None = 
         "inputs": lambda: _inputs(budget, request, data.screens.get("abc_inputs")),
         "schedule": lambda: _schedule(budget),
         "mobilization": lambda: _mobilization(budget),
+        "canteiro": lambda: _canteiro(budget),
         "asphalt": lambda: _asphalt(budget),
         "transports": lambda: _transports(budget),
         "fit": lambda: _fit(budget),
