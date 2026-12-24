@@ -54,7 +54,20 @@ class _CompositionInputsResponse(BaseModel):
     inputs: list[_ValuedInputResponse]
 
 
+class _BatchResultResponse(BaseModel):
+    composition_id: str
+    fit_percentage: Decimal
+    unit_cost: Decimal | None = None
+    error: str | None = None
+
+
+class _BatchResponse(BaseModel):
+    reference_base_date: str
+    results: list[_BatchResultResponse]
+
+
 GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicao/"
+BATCH_GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicoes-lote/"
 INPUTS_GATEWAY_PATH = "/api/integrations/composition-engine/valorizar-insumos-composicao/"
 DETAIL_GATEWAY_PATH = "/api/integrations/composition-engine/calcular-detalhe-composicao/"
 
@@ -156,6 +169,74 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
             reference_base_date=result.reference_base_date,
             unit_cost=result.unit_cost,
         )
+
+    # O caso de uso do cálculo usa calculate_many quando o calculador
+    # declara que calcula em lote (os falsos dos testes não declaram).
+    supports_batch = True
+
+    def calculate_many(
+        self,
+        *,
+        source_file_uf: str,
+        methodology: str,
+        type_system: str,
+        monetary_base_date: str,
+        reference_base_date: str,
+        items: list[tuple[str, Decimal]],
+        input_values: tuple = (),
+        compositions: tuple = (),
+    ) -> dict[tuple[str, Decimal], CalculatedComposition | Exception]:
+        """Várias composições da mesma data-base de referência numa chamada.
+
+        items: (código, FIT em fração). Devolve, por item, o mesmo
+        CalculatedComposition do calculate() ou o erro que o calculate()
+        levantaria (composição ou preço ausente). Erro do lote inteiro
+        (gateway, contrato) sobe, e quem chamou volta ao calculate().
+        """
+        self._validate_configuration()
+
+        body = self._post(
+            BATCH_GATEWAY_PATH,
+            composition_id=f"lote de {len(items)} composições",
+            payload={
+                "source_file_uf": source_file_uf,
+                "methodology": methodology,
+                "type_system": type_system,
+                "monetary_base_date": monetary_base_date,
+                "reference_base_date": reference_base_date,
+                "items": [
+                    {"composition_code": code, "fit_percentage": str(fit)}
+                    for code, fit in items
+                ],
+                **_input_values_payload(input_values),
+                **({"compositions": list(compositions)} if compositions else {}),
+            },
+        )
+
+        try:
+            result = _BatchResponse.model_validate(body)
+        except ValidationError as exc:
+            raise CompositionEngineContractError(
+                "Resposta incompatível com o contrato do composition-engine."
+            ) from exc
+
+        calculated: dict[tuple[str, Decimal], CalculatedComposition | Exception] = {}
+        for item in result.results:
+            key = (item.composition_id, item.fit_percentage)
+            if item.error is not None or item.unit_cost is None:
+                # A mesma mensagem do 404 do calculate().
+                calculated[key] = CompositionNotFoundError(
+                    f"Composição {item.composition_id} sem dados para o cálculo: {item.error}"
+                    if item.error
+                    else f"Composição não encontrada: {item.composition_id}"
+                )
+                continue
+            calculated[key] = CalculatedComposition(
+                composition_id=item.composition_id,
+                reference_base_date=result.reference_base_date,
+                unit_cost=item.unit_cost,
+            )
+        return calculated
 
     def value_inputs(
         self,

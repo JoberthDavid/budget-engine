@@ -274,3 +274,42 @@ def test_fatores_de_transporte_com_estruturas_vao_por_post():
 
     assert adapter.transport_factors(composition_id="0307731", **context) == []
     assert session.get.call_args.args[0].endswith(TRANSPORTS_GATEWAY_PATH)
+
+
+def test_calculate_many_manda_os_itens_e_devolve_resultado_ou_erro_por_item():
+    from app.adapters.composition_engine import BATCH_GATEWAY_PATH
+
+    adapter, session = _adapter(
+        _response(
+            200,
+            {
+                "reference_base_date": "2023-07-01",
+                "results": [
+                    {"composition_id": "1416201", "fit_percentage": "0", "unit_cost": "0.17"},
+                    {"composition_id": "1416201", "fit_percentage": "0.05", "unit_cost": "0.18"},
+                    {"composition_id": "9999999", "fit_percentage": "0", "error": "Composition not found: 9999999"},
+                ],
+            },
+        )
+    )
+
+    result = adapter.calculate_many(
+        source_file_uf="DF", methodology="SC", type_system="ON", monetary_base_date="2017-01-01",
+        reference_base_date="2023-07-01",
+        items=[("1416201", Decimal("0")), ("1416201", Decimal("0.05")), ("9999999", Decimal("0"))],
+    )
+
+    args, kwargs = session.post.call_args
+    assert args == (f"https://manifold.example{BATCH_GATEWAY_PATH}",)
+    assert kwargs["json"]["items"] == [
+        {"composition_code": "1416201", "fit_percentage": "0"},
+        {"composition_code": "1416201", "fit_percentage": "0.05"},
+        {"composition_code": "9999999", "fit_percentage": "0"},
+    ]
+    assert kwargs["json"]["reference_base_date"] == "2023-07-01"
+    assert result[("1416201", Decimal("0"))].unit_cost == Decimal("0.17")
+    assert result[("1416201", Decimal("0.05"))].unit_cost == Decimal("0.18")
+    error = result[("9999999", Decimal("0"))]
+    assert isinstance(error, CompositionNotFoundError)
+    assert "9999999 sem dados para o cálculo" in str(error)
+    assert CompositionEngineAdapter.supports_batch is True

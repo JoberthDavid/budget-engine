@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from decimal import Decimal
 from typing import Callable
@@ -16,6 +17,8 @@ from app.ports.bdi_provider import BDIProviderPort, BudgetBDIFactor
 from app.ports.composition_calculator import CompositionCalculatorPort
 
 CENTS = Decimal("0.01")
+
+logger = logging.getLogger(__name__)
 
 
 class CalculateBudget:
@@ -57,13 +60,14 @@ class CalculateBudget:
         request = self._with_transports(request, issues)
         request = self._with_fit(request, issues)
         bdis = self._load_bdis(request, issues)
+        precalculated = self._calculate_in_batch(request)
 
         for service in request.services:
             composition_results: list[CompositionResult] = []
 
             for item in service.compositions:
                 try:
-                    calculated = self._composition_calculator.calculate(
+                    calculated = _precalculated(precalculated, item) or self._composition_calculator.calculate(
                         source_file_uf=request.source_file_uf,
                         methodology=request.methodology,
                         type_system=request.type_system,
@@ -259,6 +263,42 @@ class CalculateBudget:
             ),
         )
 
+    def _calculate_in_batch(self, request: BudgetCalculationRequest) -> dict:
+        """Calcula de uma vez as composições distintas do orçamento, uma
+        chamada por data-base de referência, quando o calculador calcula em
+        lote. O laço do execute() usa o resultado e só chama calculate()
+        para o que faltar: com o lote fora do ar, o cálculo é o de antes."""
+        calculator = self._composition_calculator
+        if getattr(calculator, "supports_batch", False) is not True or request.overrides:
+            return {}
+
+        items_by_reference: dict[str, dict[tuple[str, Decimal], None]] = {}
+        for service in request.services:
+            for item in service.compositions:
+                items_by_reference.setdefault(item.reference_base_date, {})[
+                    (item.composition_id, item.fit_percentage or Decimal("0"))
+                ] = None
+
+        precalculated: dict = {}
+        for reference_base_date, items in items_by_reference.items():
+            try:
+                calculated = calculator.calculate_many(
+                    source_file_uf=request.source_file_uf,
+                    methodology=request.methodology,
+                    type_system=request.type_system,
+                    monetary_base_date=request.monetary_base_date,
+                    reference_base_date=reference_base_date,
+                    items=list(items),
+                    input_values=request.input_values or (),
+                    compositions=request.structures_for(reference_base_date),
+                )
+            except Exception as exc:  # noqa: BLE001 - volta ao cálculo de uma em uma
+                logger.warning("Cálculo em lote indisponível (%s); calculando uma composição por vez.", exc)
+                continue
+            for (code, fit), result in calculated.items():
+                precalculated[(code, reference_base_date, fit)] = result
+        return precalculated
+
     def _load_bdis(
         self,
         request: BudgetCalculationRequest,
@@ -367,3 +407,14 @@ def _without_zero_quantities(
             )
         )
     return replace(request, services=tuple(kept))
+
+
+def _precalculated(precalculated: dict, item):
+    """Resultado do lote para a composição; o erro dela sobe como subiria
+    do calculate(). None: não veio no lote, calcular avulso."""
+    result = precalculated.get(
+        (item.composition_id, item.reference_base_date, item.fit_percentage or Decimal("0"))
+    )
+    if isinstance(result, Exception):
+        raise result
+    return result
