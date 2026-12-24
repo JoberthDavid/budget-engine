@@ -16,4 +16,4 @@ def test_sessao_sem_cookies_e_com_https_no_proxy():
     assert session.headers["X-Forwarded-Proto"] == "https"
     assert session.get_adapter("http://manifold-api:8000").poolmanager.connection_pool_kw["maxsize"] == 32
     # Nenhum domínio aceito: cookie de resposta não é guardado nem reenviado.
-    assert session.cookies._policy.allowed_domains() == []
+    assert session.cookies._policy.allowed_domains() == ()
