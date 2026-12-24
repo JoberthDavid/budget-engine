@@ -33,6 +33,9 @@ FORMATS = {
     "pct": "#,##0.00",  # valor já em %
     "fraction": "0.00%",  # fração (0,15 = 15 %)
     "km": "#,##0.000",
+    "km6": "#,##0.000000",
+    "dec12": "0.000000000000",
+    "dec6": "0.000000",
 }
 
 INK = "17365D"
@@ -1110,6 +1113,131 @@ def _fit(sheet: Sheet, data: ReportData) -> None:
     sheet.widths([28, 18, 18, 14, 14, 14, 14, 14, 14])
 
 
+def _ner(sheet: Sheet, data: ReportData) -> None:
+    sheet.title(
+        "NER — memória de cálculo",
+        "Número de roçadas por ano (DNIT 182/2018 - PRO), pela ponderação do inverso da distância",
+    )
+    if _error(sheet, data, "ner"):
+        return
+    screen = data.screens.get("ner") or {}
+    calculation = screen.get("calculation")
+    if not calculation:
+        sheet.note("Nenhum cálculo de NER está vinculado a este orçamento.")
+        sheet.widths([44])
+        return
+    location = calculation.get("location") or {}
+    sheet.heading("Local")
+    sheet.pairs(
+        [
+            ("Nome", location.get("name") or "—"),
+            ("Descrição", location.get("description") or "—"),
+            ("Latitude", location.get("latitude"), "dec6"),
+            ("Longitude", location.get("longitude"), "dec6"),
+        ]
+    )
+    if location.get("latitude") is not None and location.get("longitude") is not None:
+        from reports.ner_map import openstreetmap_url
+
+        cell = sheet.ws.cell(sheet.row - 1, 1, "Abrir o local no OpenStreetMap")
+        cell.hyperlink = openstreetmap_url(location["latitude"], location["longitude"])
+        cell.font = LINK
+        sheet.row += 1
+
+    stations = calculation.get("stations") or []
+    sheet.heading("Estações pluviométricas usadas")
+    sheet.table(
+        [Col("Código"), Col("Estação"), Col("Latitude", "dec6"), Col("Longitude", "dec6"),
+         Col("NERE", "pct"), Col("Distância dᵢ (km)", "km6"), Col("Peso pᵢ = 1/dᵢ", "dec12"),
+         Col("NEREᵢ × pᵢ", "dec12"), Col("Participação pᵢ/Σp", "fraction")],
+        [[item.get("station_code"), item.get("station_name"), item.get("latitude"),
+          item.get("longitude"), item.get("nere"), item.get("distance_km"), item.get("weight"),
+          item.get("weighted_nere"), _share(item.get("weight"), calculation.get("sum_weights"))]
+         for item in stations],
+        total=["Somatório", "", "", "", "", "", calculation.get("sum_weights"),
+               calculation.get("sum_weighted_nere"), Decimal("1") if stations else None],
+    )
+
+    sheet.heading("Resultado")
+    sheet.pairs(
+        [
+            ("Método", "Ponderação pelo inverso da distância"),
+            ("Norma", calculation.get("norm_reference")),
+            ("Estações consideradas", calculation.get("station_count"), "int"),
+            ("Σ pᵢ", calculation.get("sum_weights"), "dec12"),
+            ("Σ NEREᵢ × pᵢ", calculation.get("sum_weighted_nere"), "dec12"),
+            ("NERE ponderado = Σ(NEREᵢ × pᵢ) / Σ pᵢ", calculation.get("weighted_nere"), "dec6"),
+            ("NERP = arredondamento do NERE ponderado", calculation.get("nerp"), "int"),
+            ("Ajuste", calculation.get("adjustment"), "int"),
+            ("NER = NERP + ajuste (entre 1 e 5)", calculation.get("ner"), "int"),
+            ("Calculado em", _datetime(calculation.get("calculated_at"))),
+        ]
+    )
+    sheet.ws.merge_cells(start_row=sheet.row, start_column=1, end_row=sheet.row, end_column=9)
+    sheet.ws.row_dimensions[sheet.row].height = 30
+    sheet.note(
+        "dᵢ: distância do local à estação pela fórmula de haversine (raio da Terra de 6.371 km). "
+        "Se o local coincide com uma estação, só as estações coincidentes recebem peso, em partes iguais."
+    )
+    sheet.blank()
+
+    # O mapa começa numa página nova, para não sair cortado na impressão.
+    sheet.ws.row_breaks.append(Break(id=sheet.row - 1))
+    sheet.heading("Mapa")
+    if not _ner_map(sheet, calculation):
+        sheet.note("O mapa não pôde ser desenhado neste servidor.")
+
+    usages = screen.get("usages") or []
+    sheet.heading("Medições dos planos de trabalho que usam o NER")
+    if usages:
+        sheet.table(
+            [Col("Serviço"), Col("Plano"), Col("Inventário", "qty"), Col("Unidade"), Col("NER", "int"),
+             Col("Unidade do esforço"), Col("Quantidade = inventário × NER", "qty"), Col("Unidade")],
+            [[f"{item.get('service_code')} {item.get('service_description')}".strip(), item.get("plan"),
+              item.get("inventory_quantity"), item.get("inventory_unit"), calculation.get("ner"),
+              item.get("effort_unit"), item.get("quantity"), item.get("unit")] for item in usages],
+        )
+    else:
+        sheet.note("Nenhuma medição dos planos de trabalho usa o NER do orçamento.")
+    sheet.widths([44, 34, 16, 16, 12, 18, 20, 20, 16])
+
+
+def _share(weight, total):
+    weight, total = number(weight), number(total)
+    if isinstance(weight, Decimal) and isinstance(total, Decimal) and total:
+        return weight / total
+    return None
+
+
+def _datetime(value) -> str:
+    if not value:
+        return ""
+    from django.utils.dateparse import parse_datetime
+
+    parsed = parse_datetime(str(value))
+    return f"{timezone.localtime(parsed):%d/%m/%Y %H:%M}" if parsed else str(value)
+
+
+# Tamanho do mapa na aba e linhas que ele ocupa (linhas de 20 px).
+NER_MAP_SIZE = (960, 640)
+NER_MAP_ROWS = 33
+
+
+def _ner_map(sheet: Sheet, calculation: dict) -> bool:
+    try:
+        from openpyxl.drawing.image import Image
+
+        from reports.ner_map import render
+
+        image = Image(BytesIO(render(calculation)))
+    except Exception:  # noqa: BLE001 - sem Pillow ou dados ruins: a aba sai sem o mapa
+        return False
+    image.width, image.height = NER_MAP_SIZE
+    sheet.ws.add_image(image, f"A{sheet.row}")
+    sheet.row += NER_MAP_ROWS
+    return True
+
+
 SHEETS = {
     "bdi": ("BDI", _bdi),
     "abc_services": ("ABC composições", _abc_services),
@@ -1119,6 +1247,7 @@ SHEETS = {
     "asphalt": ("Asfálticos", _asphalt),
     "transports": ("Transportes", _transports),
     "fit": ("FIT", _fit),
+    "ner": ("NER", _ner),
 }
 
 

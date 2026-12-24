@@ -32,6 +32,7 @@ SECTIONS = (
     "asphalt",
     "transports",
     "fit",
+    "ner",
 )
 ALWAYS = ("summary", "spreadsheet")
 SECTION_LABELS = {
@@ -47,6 +48,7 @@ SECTION_LABELS = {
     "asphalt": "Materiais asfálticos",
     "transports": "Transportes",
     "fit": "FIT",
+    "ner": "NER — memória de cálculo (mapa e tabelas)",
 }
 
 # Limite de composições abertas (principais + auxiliares) num relatório.
@@ -426,6 +428,44 @@ def _fit(budget: Budget) -> dict:
     return _decimals_as_strings(_data(budget))
 
 
+def _ner(budget: Budget) -> dict:
+    """Cálculo do NER vinculado ao orçamento e as medições dos planos de
+    trabalho que usam o NER como nível de esforço."""
+    from app.api.abc_views import _decimals_as_strings
+    from ner.api.budget_ner import _response
+    from ner.models import BudgetMowingWorkload
+    from work_plans.models import WorkPlanService
+
+    workload = BudgetMowingWorkload.objects.filter(budget=budget).first()
+    data = dict(_response(budget, workload).data)
+    calculation = data.get("calculation")
+    items = (
+        WorkPlanService.objects.filter(
+            plan__budget=budget,
+            quantity_mode=WorkPlanService.QuantityMode.INVENTORY_X_EFFORT,
+            effort_source=WorkPlanService.EffortSource.NER,
+        )
+        .select_related("plan", "service")
+        .order_by("plan__start_date", "plan_id", "service__code", "service_id")
+    )
+    usages = [
+        {
+            "plan": item.plan.name,
+            "service_code": item.service.code,
+            "service_description": item.service.description,
+            "inventory_quantity": item.inventory_quantity,
+            "inventory_unit": item.inventory_unit,
+            "effort_unit": item.effort_unit,
+            "quantity": item.quantity,
+            "unit": item.service.unit,
+        }
+        for item in items
+    ]
+    return _decimals_as_strings(
+        {"calculation": dict(calculation) if calculation else None, "usages": usages}
+    )
+
+
 def collect(budget: Budget, sections: list[str], *, progress: Progress | None = None) -> ReportData:
     progress = progress or (lambda text: None)
     data = ReportData(budget=budget, sections=sections)
@@ -464,6 +504,7 @@ def collect(budget: Budget, sections: list[str], *, progress: Progress | None = 
         "asphalt": lambda: _asphalt(budget),
         "transports": lambda: _transports(budget),
         "fit": lambda: _fit(budget),
+        "ner": lambda: _ner(budget),
     }
     for name in sections:
         builder = builders.get(name)

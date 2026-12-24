@@ -323,6 +323,58 @@ class ReportAPITests(ReportBase):
                                 (None, "5914344"), (None, "5914479")])
         self.assertEqual(Decimal(str(rows[start + 4][4])), Decimal("138145.206"))
 
+    def test_memoria_de_calculo_do_ner_com_mapa(self):
+        from ner.models import (
+            BudgetMowingWorkload, MowingWorkloadCalculation, MowingWorkloadCalculationStation,
+            MowingWorkloadLocation,
+        )
+        from work_plans.models import WorkPlan, WorkPlanService
+
+        report = self.generate(["ner"])
+        sheet = self.workbook(report["id"])["NER"]
+        texts = [row[0] for row in sheet.iter_rows(values_only=True)]
+        self.assertIn("Nenhum cálculo de NER está vinculado a este orçamento.", texts)
+
+        location = MowingWorkloadLocation.objects.create(
+            name="Trecho A", latitude=Decimal("-15.780000"), longitude=Decimal("-47.930000"))
+        calculation = MowingWorkloadCalculation.objects.create(
+            location=location, station_count=2, weighted_nere=Decimal("5.600000"), nerp=6, adjustment=-1,
+            ner=5, sum_weighted_nere=Decimal("0.700000000000"), sum_weights=Decimal("0.125000000000"))
+        for sequence, (code, distance, weight, nere, lat) in enumerate(
+            (("ST1", "10", "0.100000000000", "6", "-15.70"), ("ST2", "40", "0.025000000000", "4", "-16.10")),
+            start=1,
+        ):
+            MowingWorkloadCalculationStation.objects.create(
+                calculation=calculation, sequence=sequence, distance_km=Decimal(distance), weight=Decimal(weight),
+                weighted_nere=Decimal(weight) * Decimal(nere), station_code_snapshot=code,
+                station_name_snapshot=f"Estação {code}", latitude_snapshot=Decimal(lat),
+                longitude_snapshot=Decimal("-47.90"), nere_snapshot=Decimal(nere))
+        BudgetMowingWorkload.objects.create(budget=self.budget, location=location, calculation=calculation)
+        plan = WorkPlan.objects.create(budget=self.budget, name="Plano 2026", start_date=date(2026, 1, 1),
+                                       end_date=date(2026, 12, 31))
+        WorkPlanService.objects.create(plan=plan, service=self.budget.services.get(code="S1"),
+                                       inventory_quantity=Decimal("1000"), inventory_unit="m²",
+                                       effort_source="NER", quantity=Decimal("5000"))
+
+        report = self.generate(["ner"])
+        self.assertEqual(report["status"], "DONE")
+        sheet = self.workbook(report["id"])["NER"]
+        rows = [row for row in sheet.iter_rows(values_only=True)]
+        by_label = {row[0]: row[1] for row in rows if row[0]}
+        self.assertEqual(by_label["Nome"], "Trecho A")
+        self.assertEqual(by_label["NER = NERP + ajuste (entre 1 e 5)"], 5)
+        self.assertEqual(by_label["NERP = arredondamento do NERE ponderado"], 6)
+        stations = [row for row in rows if row[0] in ("ST1", "ST2")]
+        self.assertEqual([row[1] for row in stations], ["Estação ST1", "Estação ST2"])
+        self.assertAlmostEqual(stations[0][8], 0.8)
+        total = next(row for row in rows if row[0] == "Somatório")
+        self.assertAlmostEqual(total[6], 0.125)
+        link = next(cell for row in sheet.iter_rows() for cell in row if cell.value == "Abrir o local no OpenStreetMap")
+        self.assertIn("openstreetmap.org", link.hyperlink.target)
+        self.assertEqual(len(sheet._images), 1)
+        usage = next(row for row in rows if row[1] == "Plano 2026")
+        self.assertEqual((usage[0], usage[4], usage[6]), ("S1 Serviço 1", 5, 5000))
+
     def test_secao_que_falha_nao_derruba_o_relatorio(self):
         with patch("reports.collect._mobilization", side_effect=RuntimeError("pricebook fora do ar")):
             report = self.generate(["mobilization"])

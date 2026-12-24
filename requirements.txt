@@ -13,4 +13,6 @@ whitenoise==6.9.0
 dj-database-url==2.2.0
 # Relatórios em planilha (app reports).
 openpyxl==3.1.5
+# Mapa do NER na planilha (imagem PNG).
+pillow==13.0.0
 psycopg[binary]==3.2.13
