@@ -65,7 +65,7 @@ def test_erro_de_uma_composicao_vira_a_mesma_pendencia():
     assert [issue.code for issue in critical] == ["COMPOSITION_CALCULATION_ERROR"]
     assert critical[0].entity_id == "0000000"
     assert "sem dados para o cálculo" in critical[0].message
-    assert budget.total_cost == Decimal("1000.00")
+    assert budget is None  # erro crítico: como no cálculo de uma em uma
 
 
 def test_lote_fora_do_ar_volta_ao_calculo_de_uma_em_uma():
