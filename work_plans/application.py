@@ -127,6 +127,7 @@ def materialize(plan: WorkPlan) -> None:
             direct_quantity=item.direct_quantity,
             quantity=item.quantity,
             justification=item.justification,
+            composition_justifications=item.composition_justifications,
         )
         for item in measurements(plan).values()
     ]

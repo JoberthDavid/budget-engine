@@ -161,6 +161,29 @@ class WorkPlanAPITests(WorkPlanTestCase):
         )
         self.assertEqual(repeated.status_code, 400)
 
+    def test_justificativa_por_composicao(self):
+        plan = self.create_plan("2026")
+        composition = self.mowing.compositions.order_by("id").first()
+        other = self.budget.compositions.exclude(service=self.mowing).first()
+        base = {"service_id": self.mowing.pk, "quantity_mode": "DIRECT", "direct_quantity": "10"}
+        data = self.measure(
+            plan, [{**base, "justification": "Serviço", "composition_justifications": {str(composition.pk): " Mais uma "}}]
+        )
+        item = next(m for m in data["plan"]["measurements"] if m["service_id"] == self.mowing.pk)
+        self.assertEqual(item["justification"], "Serviço")
+        self.assertEqual(item["composition_justifications"], {str(composition.pk): "Mais uma"})
+        # Texto vazio retira; composição de outro serviço é recusada.
+        data = self.measure(plan, [{**base, "composition_justifications": {str(composition.pk): ""}}])
+        item = next(m for m in data["plan"]["measurements"] if m["service_id"] == self.mowing.pk)
+        self.assertEqual(item["composition_justifications"], {})
+        if other is not None:
+            refused = self.client.put(
+                f"/work-plans/{plan.pk}/services",
+                {"services": [{**base, "composition_justifications": {str(other.pk): "x"}}]},
+                format="json",
+            )
+            self.assertEqual(refused.status_code, 400)
+
     def test_estrutura_traz_a_unidade_da_composicao(self):
         plan = self.create_plan("2026")
         composition = self.budget.compositions.order_by("id").first()

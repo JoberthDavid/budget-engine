@@ -93,6 +93,10 @@ class MeasurementSerializer(serializers.Serializer):
     effort_unit = serializers.CharField(max_length=30, allow_blank=True, required=False)
     direct_quantity = _decimal(4)
     justification = serializers.CharField(allow_blank=True, required=False)
+    # {"<id da composição do serviço>": "justificativa"}; texto vazio retira.
+    composition_justifications = serializers.DictField(
+        child=serializers.CharField(allow_blank=True, trim_whitespace=True), required=False
+    )
 
 
 class MeasurementsSerializer(serializers.Serializer):
@@ -206,6 +210,7 @@ def _plan_data(plan: WorkPlan, **extra) -> dict:
                 "effort_unit": item.effort_unit,
                 "direct_quantity": item.direct_quantity,
                 "justification": item.justification,
+                "composition_justifications": item.composition_justifications or {},
                 "quantity": work.quantity,
                 "compositions": [
                     {"id": composition["id"], "quantity": domain.composition_quantity(work.quantity, composition["factor"])}
@@ -348,6 +353,9 @@ def work_plan_services(request, plan_id):
     if missing:
         return _error("services", f"Serviço(s) fora do orçamento: {', '.join(map(str, missing))}.")
     ner = application.budget_ner(budget)
+    compositions_by_service: dict[int, list[int]] = {}
+    for composition_pk, owner in budget.compositions.filter(service_id__in=ids).values_list("pk", "service_id"):
+        compositions_by_service.setdefault(owner, []).append(composition_pk)
     with transaction.atomic():
         for item in items:
             item = dict(item)
@@ -358,6 +366,19 @@ def work_plan_services(request, plan_id):
             record = plan.services.filter(service_id=service_id).first() or WorkPlanService(
                 plan=plan, service_id=service_id
             )
+            justifications = item.pop("composition_justifications", None)
+            if justifications is not None:
+                own = {str(pk) for pk in compositions_by_service.get(service_id, ())}
+                bad = sorted(set(justifications) - own)
+                if bad:
+                    transaction.set_rollback(True)
+                    return _error(
+                        "composition_justifications",
+                        f"Composição(ões) fora do serviço {service_id}: {', '.join(bad)}.",
+                    )
+                record.composition_justifications = {
+                    key: text for key, text in justifications.items() if text
+                }
             for name, value in item.items():
                 setattr(record, name, value)
             record.quantity = domain.work_quantity(application.to_measurement(record), ner).quantity

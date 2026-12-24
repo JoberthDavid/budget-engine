@@ -63,6 +63,8 @@ class WorkPlanService(models.Model):
     # Calculada (inventário × esforço ou direta) e gravada a cada mudança.
     quantity = models.DecimalField(max_digits=20, decimal_places=4, default=0)
     justification = models.TextField(blank=True, default="")
+    # Justificativa de cada composição do serviço neste plano: {"<id da composição>": "texto"}.
+    composition_justifications = models.JSONField(blank=True, default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
