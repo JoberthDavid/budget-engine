@@ -161,6 +161,19 @@ class WorkPlanAPITests(WorkPlanTestCase):
         )
         self.assertEqual(repeated.status_code, 400)
 
+    def test_estrutura_traz_a_unidade_da_composicao(self):
+        plan = self.create_plan("2026")
+        composition = self.budget.compositions.order_by("id").first()
+        composition.unit = "m³"
+        composition.save(update_fields=["unit"])
+        data = self.client.get(f"/work-plans/{plan.pk}").data
+        units = {
+            item["id"]: item["unit"]
+            for service in data["services"]
+            for item in service["compositions"]
+        }
+        self.assertEqual(units[composition.pk], "m³")
+
     def test_fit_da_composicao_e_compartilhado_por_todos_os_planos(self):
         self.use_work_plans()
         first = self.create_plan("2026")

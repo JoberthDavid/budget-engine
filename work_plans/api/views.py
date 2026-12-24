@@ -134,6 +134,7 @@ def _structure(budget: Budget) -> dict:
                         "composition_id": composition.composition_id,
                         "reference_base_date": composition.reference_base_date.isoformat(),
                         "factor": composition.factor,
+                        "unit": composition.unit,
                         "fit_applies": (
                             composition.fit_configuration.applies
                             if hasattr(composition, "fit_configuration")
