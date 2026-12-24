@@ -7,6 +7,7 @@ import requests
 
 from ner.domain.calculator import PluviometricStationInput
 from ner.domain.station_provider import StationProviderError, StationProviderPort
+from app.adapters.http_session import shared_session
 
 GATEWAY_PATH = "/api/integrations/pricebook-engine/listar-estacoes-pluviometricas/"
 
@@ -33,7 +34,7 @@ class PricebookStationAdapter(StationProviderPort):
         self.base_url = (base_url if base_url is not None else getenv("MANIFOLD_API_BASE_URL", "")).rstrip("/")
         self.token = token if token is not None else getenv("MANIFOLD_API_TOKEN", "")
         self.timeout = timeout
-        self.session = session or requests.Session()
+        self.session = session or shared_session()
 
     def list_stations(self) -> list[PluviometricStationInput]:
         if not self.base_url or not self.token:

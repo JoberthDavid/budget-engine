@@ -21,6 +21,7 @@ from app.ports.composition_calculator import (
     ValuedComposition,
     ValuedInput,
 )
+from app.adapters.http_session import shared_session
 
 
 class _CompositionEngineResponse(BaseModel):
@@ -102,7 +103,7 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
         )
 
         self.timeout = timeout
-        self.session = session or requests.Session()
+        self.session = session or shared_session()
 
     def calculate(
         self,

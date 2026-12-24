@@ -21,6 +21,7 @@ import requests
 from quotations.domain.adjustment import AdjustmentIndexPort, IndexSeries
 from quotations.domain.delivery import MaterialTransport, TransportOption
 from quotations.domain.sicro import PricebookError, SicroPrice, SicroPricePort
+from app.adapters.http_session import shared_session
 
 GATEWAY_PATH = "/api/integrations/pricebook-engine/buscar-valores-monetarios/"
 INDEX_SERIES_PATH = "/api/integrations/pricebook-engine/listar-indices-reajustamento/"
@@ -47,7 +48,7 @@ class _PricebookReader:
         self.base_url = (base_url if base_url is not None else getenv("MANIFOLD_API_BASE_URL", "")).rstrip("/")
         self.token = token if token is not None else getenv("MANIFOLD_API_TOKEN", "")
         self.timeout = timeout
-        self.session = session or requests.Session()
+        self.session = session or shared_session()
 
     def _rows(self, path: str, params: dict) -> list[dict]:
         if not self.base_url or not self.token:
