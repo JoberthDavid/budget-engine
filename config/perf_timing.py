@@ -16,6 +16,11 @@ que não medem (deep-other).
 
 deep-queries é a contagem de consultas da cadeia (não é tempo).
 
+Quem liga: o botão do admin do manifold (Desempenho). Com ele ligado, o
+manifold marca as chamadas que faz com o cabeçalho X-Perf: 1, e cada
+serviço mede só as requisições marcadas, repassando a marca para os que
+chamar. PERF_ENABLED=True no ambiente força a medição de tudo (emergência).
+
 Para remover: tirar o middleware do settings e apagar este arquivo. O
 arquivo é igual em todos os serviços Python; o Django usa
 PerfTimingMiddleware e o FastAPI, PerfTimingASGIMiddleware.
@@ -33,6 +38,14 @@ import time
 ENABLED = os.environ.get("PERF_ENABLED", "False").strip().lower() in ("1", "true", "yes", "on")
 
 _current: contextvars.ContextVar["Collector | None"] = contextvars.ContextVar("perf_collector", default=None)
+
+HEADER = "X-Perf"
+
+
+def requested(value) -> bool:
+    """A requisição veio marcada para medir (X-Perf: 1)?"""
+    return str(value or "").strip() == "1"
+
 
 FIELDS = ("total", "app", "db", "ext", "deep-db", "deep-app", "deep-net", "deep-other", "deep-queries")
 
@@ -174,6 +187,8 @@ def install() -> None:
             collector = _current.get()
             if collector is None:
                 return original_send(self, request, **kwargs)
+            # Quem é chamado também mede e devolve os números.
+            request.headers[HEADER] = "1"
             began = time.perf_counter()
             try:
                 response = original_send(self, request, **kwargs)
@@ -203,7 +218,14 @@ class PerfTimingMiddleware:
         install()
         self.get_response = get_response
 
+    def active(self, request) -> bool:
+        """Mede com PERF_ENABLED ou quando a requisição vem marcada."""
+        return ENABLED or requested(request.headers.get(HEADER))
+
     def __call__(self, request):
+        if not self.active(request):
+            return self.get_response(request)
+
         from contextlib import ExitStack
 
         from django.db import connections
@@ -243,7 +265,8 @@ class PerfTimingASGIMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        marked = any(name == b"x-perf" and requested(value.decode("latin-1")) for name, value in scope.get("headers", []))
+        if scope["type"] != "http" or not (ENABLED or marked):
             await self.app(scope, receive, send)
             return
 

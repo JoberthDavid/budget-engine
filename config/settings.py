@@ -82,13 +82,12 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
-# Medição de desempenho (config/perf_timing.py): PERF_ENABLED=True liga.
-# Devolve banco, Python e chamadas de saída no cabeçalho Server-Timing,
-# que o manifold guarda. Para remover: apagar estas linhas e o arquivo.
-from config.perf_timing import ENABLED as PERF_ENABLED  # noqa: E402
-
-if PERF_ENABLED:
-    MIDDLEWARE.insert(0, "config.perf_timing.PerfTimingMiddleware")
+# Medição de desempenho (config/perf_timing.py): mede as requisições que o
+# manifold marca (X-Perf: 1) quando a medição está ligada no admin dele; as
+# outras só passam. PERF_ENABLED=True força medir tudo. Os números vão no
+# Server-Timing, que o manifold guarda. Para remover: apagar estas linhas
+# e o arquivo.
+MIDDLEWARE.insert(0, "config.perf_timing.PerfTimingMiddleware")
 
 
 CORS_ALLOWED_ORIGINS = env_list("DJANGO_CORS_ALLOWED_ORIGINS", "http://localhost:4200")
