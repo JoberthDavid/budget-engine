@@ -1,4 +1,6 @@
 import os
+import sys
+import tempfile
 from pathlib import Path
 
 import dj_database_url
@@ -144,3 +146,12 @@ LOGGING = {
         "django": {"handlers": ["console"], "level": "INFO", "propagate": False},
     },
 }
+
+
+# Fundo do OpenStreetMap nos mapas do relatório XLSX (reports.osm_tiles):
+# o servidor baixa os tiles na hora de gerar a planilha. Desligado nos testes
+# (sem rede); sem rede em produção, o mapa sai como esquema.
+TESTING = len(sys.argv) > 1 and sys.argv[1] == "test"
+REPORT_MAP_TILES = os.getenv("REPORT_MAP_TILES", "false" if TESTING else "true").lower() == "true"
+REPORT_MAP_TILE_URL = os.getenv("REPORT_MAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+REPORT_MAP_TILE_CACHE = os.getenv("REPORT_MAP_TILE_CACHE", os.path.join(tempfile.gettempdir(), "osm-tiles"))

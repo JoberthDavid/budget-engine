@@ -26,7 +26,11 @@ RUN DJANGO_SETTINGS_MODULE=config.settings_production \
     MANIFOLD_API_BASE_URL=build MANIFOLD_API_TOKEN=build MANIFOLD_JWKS_URL=build \
     python manage.py collectstatic --noinput
 
-RUN useradd --create-home --uid 1000 app && chown -R app /app
+RUN useradd --create-home --uid 1000 app && chown -R app /app \
+    && mkdir -p /var/cache/osm-tiles && chown app /var/cache/osm-tiles
+# Cache dos tiles do OpenStreetMap dos mapas do relatório (reports/osm_tiles.py);
+# no deploy, um volume guarda o cache entre as atualizações.
+ENV REPORT_MAP_TILE_CACHE=/var/cache/osm-tiles
 USER app
 
 ENV DJANGO_SETTINGS_MODULE=config.settings_production

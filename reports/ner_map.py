@@ -1,11 +1,12 @@
-"""Mapas esquemáticos em PNG para o relatório: o do cálculo do NER (aba
-"NER") e o do canteiro de obras (abas "Asfálticos" e "Canteiro").
+"""Mapas em PNG para o relatório: o do cálculo do NER (aba "NER") e o do
+canteiro de obras (abas "Asfálticos" e "Canteiro"), com o fundo do
+OpenStreetMap (reports.osm_tiles) ou, sem ele, como esquema.
 
-Desenha o local do orçamento, as estações pluviométricas usadas e a linha de
-cada estação até o local com a distância, sobre uma grade de latitude e
-longitude, com escala gráfica e norte. Não usa mapa de fundo: o relatório é
-gerado sem acesso a serviços de mapas, e o arquivo traz um link para abrir o
-local no OpenStreetMap.
+Desenha o centro (local do NER ou canteiro), os pontos e a linha de cada
+ponto ligado até o centro com a distância, com marcas de latitude e
+longitude, escala gráfica e norte. O fundo é baixado na hora de gerar a
+planilha; sem rede, o mapa sai como esquema sobre uma grade. O arquivo traz
+um link para abrir o local no OpenStreetMap.
 """
 
 from __future__ import annotations
@@ -116,6 +117,42 @@ def _floor_step(value: float) -> float:
 
 
 @dataclass(frozen=True)
+class _Equirectangular:
+    """Projeção do esquema sem fundo: equirretangular na latitude média."""
+
+    scale_x: float
+    pixels: float
+    center_x: float
+    center_y: float
+    screen_x: float
+    screen_y: float
+
+    @classmethod
+    def fit(cls, latitudes, longitudes, width, height, pad, screen):
+        scale_x = math.cos(math.radians(sum(latitudes) / len(latitudes)))
+        xs = [lon * scale_x for lon in longitudes]
+        span_x = max(max(xs) - min(xs), 0.02)
+        span_y = max(max(latitudes) - min(latitudes), 0.02)
+        pixels = min(width / (span_x * (1 + 2 * pad)), height / (span_y * (1 + 2 * pad)))
+        return cls(scale_x, pixels, (max(xs) + min(xs)) / 2, (max(latitudes) + min(latitudes)) / 2, *screen)
+
+    def point(self, latitude: float, longitude: float) -> tuple[float, float]:
+        return (
+            self.screen_x + (longitude * self.scale_x - self.center_x) * self.pixels,
+            self.screen_y - (latitude - self.center_y) * self.pixels,
+        )
+
+    def inverse(self, x: float, y: float) -> tuple[float, float]:
+        return (
+            self.center_y - (y - self.screen_y) / self.pixels,
+            ((x - self.screen_x) / self.pixels + self.center_x) / self.scale_x,
+        )
+
+    def km_per_pixel(self) -> float:
+        return 111.32 / self.pixels
+
+
+@dataclass(frozen=True)
 class MapPoint:
     """Ponto do mapa; `line` liga o ponto ao centro, com a distância."""
 
@@ -185,26 +222,29 @@ def render_map(
     framed = linked or points
     latitudes = [center[0]] + [item.latitude for item in framed]
     longitudes = [center[1]] + [item.longitude for item in framed]
-    # Projeção equirretangular na latitude média: as distâncias na tela ficam
-    # proporcionais às do terreno numa região do tamanho de um orçamento.
-    scale_x = math.cos(math.radians(sum(latitudes) / len(latitudes)))
-    xs = [lon * scale_x for lon in longitudes]
-    span_x = max(max(xs) - min(xs), 0.02)
-    span_y = max(max(latitudes) - min(latitudes), 0.02)
     pad = 0.12
-    center_x = (max(xs) + min(xs)) / 2
-    center_y = (max(latitudes) + min(latitudes)) / 2
     usable_w = WIDTH - 2 * MARGIN
     usable_h = HEIGHT - 2 * MARGIN - 40
-    pixels = min(usable_w / (span_x * (1 + 2 * pad)), usable_h / (span_y * (1 + 2 * pad)))
+    top, bottom = MARGIN, MARGIN + usable_h
+    left, right = MARGIN, WIDTH - MARGIN
+    screen = (WIDTH / 2, MARGIN + usable_h / 2)
 
-    def point(lat: float, lon: float) -> tuple[float, float]:
-        return (
-            WIDTH / 2 + (lon * scale_x - center_x) * pixels,
-            MARGIN + usable_h / 2 - (lat - center_y) * pixels,
-        )
+    # Com o fundo do OpenStreetMap: projeção dos tiles (Web Mercator). Sem
+    # ele (sem rede, desligado): equirretangular na latitude média, com as
+    # distâncias na tela proporcionais às do terreno.
+    from reports import osm_tiles
+
+    projection, background = None, None
+    if osm_tiles.enabled():
+        projection = osm_tiles.fit(latitudes, longitudes, usable_w, usable_h, pad, screen)
+        background = osm_tiles.basemap(projection, (left, top, right, bottom))
+    if background is None:
+        projection = _Equirectangular.fit(latitudes, longitudes, usable_w, usable_h, pad, screen)
+    point = projection.point
 
     image = Image.new("RGB", (WIDTH, HEIGHT), BACKGROUND)
+    if background is not None:
+        image.paste(background, (left, top))
     draw = ImageDraw.Draw(image)
     fonts = _Fonts()
     small, normal, bold = fonts.get(14), fonts.get(16), fonts.get(18, bold=True)
@@ -213,32 +253,33 @@ def render_map(
         extra = {"stroke_width": 3, "stroke_fill": HALO} if halo else {}
         draw.text(xy, fonts.text(text), font=font, fill=fill, anchor=anchor, **extra)
 
-    top, bottom = MARGIN, MARGIN + usable_h
-    left, right = MARGIN, WIDTH - MARGIN
-
     def inside(xy) -> bool:
         return left + 8 <= xy[0] <= right - 8 and top + 8 <= xy[1] <= bottom - 8
 
-    # Grade de latitude e longitude.
-    lat_min = center_y - (usable_h / 2) / pixels
-    lat_max = center_y + (usable_h / 2) / pixels
-    lon_min = (center_x - (WIDTH / 2 - left) / pixels) / scale_x
-    lon_max = (center_x + (right - WIDTH / 2) / pixels) / scale_x
+    # Grade de latitude e longitude (sobre o fundo, só as marcas na borda).
+    lat_max, lon_min = projection.inverse(left, top)
+    lat_min, lon_max = projection.inverse(right, bottom)
     step_lat = _nice_step(lat_max - lat_min)
     step_lon = _nice_step(lon_max - lon_min)
     value = math.ceil(lat_min / step_lat) * step_lat
     while value <= lat_max:
         y = point(value, lon_min)[1]
-        draw.line([(left, y), (right, y)], fill=GRID, width=1)
+        if background is None:
+            draw.line([(left, y), (right, y)], fill=GRID, width=1)
+        else:
+            draw.line([(left - 5, y), (left, y)], fill=AXIS_TEXT, width=1)
         write((left - 6, y), _degrees(value, "N", "S"), small, fill=AXIS_TEXT, anchor="rm")
         value += step_lat
     value = math.ceil(lon_min / step_lon) * step_lon
     while value <= lon_max:
         x = point(lat_min, value)[0]
-        draw.line([(x, top), (x, bottom)], fill=GRID, width=1)
+        if background is None:
+            draw.line([(x, top), (x, bottom)], fill=GRID, width=1)
+        else:
+            draw.line([(x, bottom), (x, bottom + 5)], fill=AXIS_TEXT, width=1)
         write((x, bottom + 8), _degrees(value, "L", "O"), small, fill=AXIS_TEXT, anchor="ma")
         value += step_lon
-    draw.rectangle([left, top, right, bottom], outline=GRID, width=1)
+    draw.rectangle([left, top, right, bottom], outline=GRID if background is None else AXIS_TEXT, width=1)
 
     # Pontos soltos (sem linha) dentro do quadro, por baixo dos ligados.
     here = point(*center)
@@ -310,7 +351,7 @@ def render_map(
     write((nx, ny + 30), "N", bold, anchor="ma")
 
     # Escala gráfica: valor redondo de até 1/4 da largura.
-    km_per_pixel = 111.32 / pixels
+    km_per_pixel = projection.km_per_pixel()
     bar_km = _floor_step(km_per_pixel * usable_w / 4)
     bar_px = bar_km / km_per_pixel
     bx, by = left + 16, bottom - 22
@@ -335,7 +376,17 @@ def render_map(
     if linked:
         draw.line([(lx, ly + 8), (lx + 30, ly + 8)], fill=LINE, width=2)
         write((lx + 38, ly + 8), "Distância em linha reta", small, anchor="lm")
-    write((right, ly + 34), "Esquema sem mapa de fundo · graus decimais (WGS 84)", small, fill=AXIS_TEXT, anchor="rm")
+    if background is None:
+        write((right, ly + 34), "Esquema sem mapa de fundo · graus decimais (WGS 84)", small, fill=AXIS_TEXT,
+              anchor="rm")
+    else:
+        # Crédito exigido pelo OpenStreetMap, dentro do mapa.
+        credit = fonts.text(osm_tiles.ATTRIBUTION)
+        box = draw.textbbox((right - 6, bottom - 6), credit, font=small, anchor="rd")
+        draw.rectangle([box[0] - 4, box[1] - 3, right - 1, bottom - 1], fill=HALO)
+        draw.text((right - 6, bottom - 6), credit, font=small, fill=INK, anchor="rd")
+        write((right, ly + 34), f"Fundo: {osm_tiles.ATTRIBUTION} · graus decimais (WGS 84)", small,
+              fill=AXIS_TEXT, anchor="rm")
 
     output = BytesIO()
     image.save(output, format="PNG", optimize=True)
