@@ -161,10 +161,11 @@ def _date(value):
     return None if value is None else value.isoformat()
 
 
-def _destination(config):
-    if config.destination_latitude is None or config.destination_longitude is None:
-        return None
-    return config.destination_latitude, config.destination_longitude
+def _destination(budget):
+    """O ponto do canteiro de obras do orçamento (app.site)."""
+    from app.site import site_point
+
+    return site_point(budget)
 
 
 def _origin(origin, destination=None, factor=Decimal("1.30")) -> dict:
@@ -319,8 +320,9 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
             "destination": report.config.destination,
             "destination_uf": report.config.destination_uf,
             "icms_regime": report.config.icms_regime,
-            "destination_latitude": _text(report.config.destination_latitude),
-            "destination_longitude": _text(report.config.destination_longitude),
+            # O ponto do canteiro de obras (o mesmo do canteiro e do NER).
+            "destination_latitude": _text(budget.site_latitude),
+            "destination_longitude": _text(budget.site_longitude),
             "route_factor": _text(report.config.route_factor),
         },
         # Séries em uso no reajuste (Portaria DNIT 1977/2017).
@@ -346,7 +348,7 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
         },
         "budget_bdis": [{"id": link.pk, "name": link.bdi.name} for link in bdis],
         "origins": [
-            _origin(origin, _destination(report.config), report.config.route_factor) for origin in report.origins
+            _origin(origin, _destination(budget), report.config.route_factor) for origin in report.origins
         ],
         # Cálculo por produto da ANP (vinculado a material do SICRO no orçamento).
         "products": [
@@ -379,16 +381,16 @@ def _response(budget: Budget, http_status=status.HTTP_200_OK, extra: dict | None
             }
             for linked in report.materials
         ],
-        "messages": report.messages + _suggestion_messages(report),
+        "messages": report.messages + _suggestion_messages(budget, report),
         **(extra or {}),
     }
     return Response(data, status=http_status)
 
 
-def _suggestion_messages(report) -> list[str]:
+def _suggestion_messages(budget, report) -> list[str]:
     with_coordinates = any(origin.latitude is not None for origin in report.origins)
-    if with_coordinates and _destination(report.config) is None:
-        return ["Informe as coordenadas da obra para sugerir os km até as origens com coordenadas (refinarias)."]
+    if with_coordinates and _destination(budget) is None:
+        return ["Marque no mapa o ponto do canteiro de obras para sugerir os km até as origens com coordenadas."]
     return []
 
 
@@ -429,13 +431,16 @@ def budget_asphalt_materials(request, budget_id: int):
         config.destination_uf = data["destination_uf"]
     if "icms_regime" in data:
         config.icms_regime = data["icms_regime"]
-    if "destination_latitude" in data:
-        config.destination_latitude = data["destination_latitude"]
-        config.destination_longitude = data["destination_longitude"]
     if "route_factor" in data:
         config.route_factor = data["route_factor"]
-    config.save()
-    return _response(budget)
+    messages = []
+    with transaction.atomic():
+        config.save()
+        if "destination_latitude" in data:
+            from app.site import set_site_point
+
+            messages = set_site_point(budget, data["destination_latitude"], data["destination_longitude"]).messages
+    return _response(budget, extra={"site_messages": messages} if messages else None)
 
 
 @api_view(["PUT"])

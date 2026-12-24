@@ -291,11 +291,14 @@ class BudgetSerializer(serializers.ModelSerializer):
             "monetary_base_date",
             "status",
             "quantity_source",
+            "site_latitude",
+            "site_longitude",
             "domains",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "project_id", "created_at", "updated_at")
+        # O ponto do canteiro muda pelas telas do canteiro, dos asfálticos e do NER (app.site).
+        read_only_fields = ("id", "project_id", "site_latitude", "site_longitude", "created_at", "updated_at")
 
     def validate_source_file_uf(self, value):
         value = value.strip().upper()

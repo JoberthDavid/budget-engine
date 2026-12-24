@@ -505,7 +505,7 @@ class AsphaltAPITests(AsphaltBase):
         body = self.client.get(self.url()).json()
         regap = next(item for item in body["origins"] if item["id"] == REFINERY.id)
         self.assertIsNone(regap["suggested_km"])
-        self.assertIn("coordenadas da obra", " ".join(body["messages"]))
+        self.assertIn("ponto do canteiro", " ".join(body["messages"]))
 
         # Obra em Belo Horizonte (Praça Sete): ~22 km em linha reta da REGAP.
         body = self.client.patch(self.url(), {
@@ -516,7 +516,10 @@ class AsphaltAPITests(AsphaltBase):
         self.assertEqual((regap["kind"], regap["latitude"]), ("refinaria", "-19.977100"))
         self.assertEqual(regap["straight_km"], "17.6")
         self.assertEqual(regap["suggested_km"], "22.9")
-        self.assertNotIn("coordenadas da obra", " ".join(body["messages"]))
+        self.assertNotIn("ponto do canteiro", " ".join(body["messages"]))
+        # O ponto da obra é o do canteiro de obras do orçamento.
+        self.budget.refresh_from_db()
+        self.assertEqual((self.budget.site_latitude, self.budget.site_longitude), (D("-19.919100"), D("-43.938600")))
         # Distribuidora sem coordenadas: sem sugestão.
         other = next(item for item in body["origins"] if item["id"] == DISTRIBUTOR.id)
         self.assertIsNone(other["suggested_km"])

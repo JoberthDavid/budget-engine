@@ -9,6 +9,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from app.api.budget_permissions import HasBudgetCanteiroScope
+from app.site import site_payload
 from app.models import Budget, Canteiro, CanteiroComposition, CanteiroInstallation
 from quotations.domain.sicro import PricebookError
 from security.access import principal
@@ -52,6 +53,22 @@ class CanteiroInputSerializer(serializers.Serializer):
     manual_cp = serializers.DecimalField(
         max_digits=8, decimal_places=4, min_value=Decimal("0.0001"), required=False, allow_null=True,
     )
+    # Ponto do canteiro de obras (o mesmo dos asfálticos e do NER, app.site).
+    site_latitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"),
+        required=False, allow_null=True,
+    )
+    site_longitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, min_value=Decimal("-180"), max_value=Decimal("180"),
+        required=False, allow_null=True,
+    )
+
+    def validate(self, attrs):
+        if ("site_latitude" in attrs) != ("site_longitude" in attrs) or (
+            "site_latitude" in attrs and (attrs["site_latitude"] is None) != (attrs["site_longitude"] is None)
+        ):
+            raise serializers.ValidationError({"site_latitude": ["Informe latitude e longitude juntas."]})
+        return attrs
 
     def validate_installations(self, rows):
         seen = set()
@@ -102,6 +119,9 @@ def _payload(canteiro):
         "container_life_months": canteiro.container_life_months,
         "cmcc": canteiro.cmcc,
         "cmcc_source": canteiro.cmcc_source,
+        # Texto, como nas outras telas: o ponto do canteiro de obras (app.site).
+        "site_latitude": site_payload(canteiro.budget)["latitude"],
+        "site_longitude": site_payload(canteiro.budget)["longitude"],
         "composition": _composition_payload(canteiro),
         "installations": [
             {
@@ -171,6 +191,7 @@ def _installation_rows(canteiro, catalog, items):
 def budget_canteiro(request, budget_id):
     budget = get_object_or_404(Budget, pk=budget_id)
     canteiro, _ = Canteiro.objects.get_or_create(budget=budget)
+    canteiro.budget = budget
 
     if request.method == "GET":
         return Response(_payload(canteiro))
@@ -211,8 +232,16 @@ def budget_canteiro(request, budget_id):
         canteiro.save()
         canteiro.installations.all().delete()
         CanteiroInstallation.objects.bulk_create(rows)
+        messages = []
+        if "site_latitude" in data:
+            from app.site import set_site_point
 
-    return Response(_payload(canteiro))
+            messages = set_site_point(budget, data["site_latitude"], data["site_longitude"]).messages
+
+    payload = _payload(canteiro)
+    if messages:
+        payload["site_messages"] = messages
+    return Response(payload)
 
 
 @api_view(["POST"])

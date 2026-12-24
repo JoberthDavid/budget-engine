@@ -4,8 +4,9 @@ As refinarias e distribuidoras são cadastradas no pricebook-engine (app
 anp, /origens-asfalticas/), junto dos preços da ANP e do ICMS por UF.
 
 - AsphaltBudgetConfig: por orçamento, o BDI dos materiais asfálticos, a
-  série do reajuste, o destino e as coordenadas da obra com o fator de
-  sinuosidade (sugestão dos km pelas coordenadas das origens).
+  série do reajuste, o destino e o fator de sinuosidade (o ponto da obra é
+  o do canteiro, Budget.site_latitude/longitude) para sugerir os km pelas
+  coordenadas das origens.
 - AsphaltOriginRoute: por orçamento e origem (id do pricebook-engine), os
   km por tipo de via até a obra.
 
@@ -61,10 +62,8 @@ class AsphaltBudgetConfig(models.Model):
         choices=[("OBRA", "Obra"), ("USINA", "Usina"), ("ORIGEM", "Interna da origem")],
         default="OBRA",
     )
-    # Coordenadas da obra (graus, SIRGAS 2000/WGS 84) e o fator de
-    # sinuosidade: km sugerido = distância em linha reta × fator.
-    destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
-    destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    # Fator de sinuosidade: km sugerido = distância em linha reta até o
+    # ponto do canteiro (Budget.site_latitude/longitude) × fator.
     route_factor = models.DecimalField(
         max_digits=4,
         decimal_places=2,

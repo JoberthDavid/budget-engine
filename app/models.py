@@ -122,6 +122,12 @@ class Budget(models.Model):
         default=QuantitySource.MANUAL,
     )
 
+    # Ponto do canteiro de obras (graus, SIRGAS 2000/WGS 84): um só por
+    # orçamento, usado pelo canteiro, pelos materiais asfálticos (destino
+    # das origens) e pelo NER (app.site).
+    site_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    site_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+
     created_at = models.DateTimeField(
         auto_now_add=True,
     )

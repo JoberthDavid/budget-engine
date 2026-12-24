@@ -104,6 +104,11 @@ def budget_ner(request, budget_id):
         budget=budget,
         defaults={"calculation": calculation, "location_id": calculation.location_id},
     )
+    # O local do NER é o ponto do canteiro de obras do orçamento (app.site).
+    from app.site import set_site_point
+
+    location = calculation.location
+    set_site_point(budget, location.latitude, location.longitude, recalculate_ner=False)
     _sync_work_plans(budget)
 
     return _response(budget, workload)
