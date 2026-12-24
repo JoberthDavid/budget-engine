@@ -106,7 +106,7 @@ class CanteiroCompositionTests(TestCase):
         warnings = [text for text in messages if "não tem preço no SICRO" in text]
         self.assertEqual(len(warnings), 1)
         self.assertIn("M0071", warnings[0])
-        self.assertIn("GO 04/2026", warnings[0])
+        self.assertIn("GO abr/2026", warnings[0])
         self.assertIn("Valores de insumo", warnings[0])
 
     def test_reproduz_a_planilha_do_dnit(self):
