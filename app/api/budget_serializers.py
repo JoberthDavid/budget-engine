@@ -4,6 +4,7 @@ from bdi.models import BDI, BudgetBDI
 
 from ner.api.serializers import NERCalculationResponseSerializer
 
+from app.month_year import month_year
 from app.models import (
     Budget,
     BudgetComposition,
@@ -162,7 +163,7 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
         )
 
         if conflict is not None:
-            existing = conflict.reference_base_date.strftime("%m/%Y")
+            existing = month_year(conflict.reference_base_date)
             raise serializers.ValidationError(
                 {
                     "reference_base_date": [

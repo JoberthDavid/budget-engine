@@ -25,6 +25,7 @@ from decimal import Decimal
 from django.db import transaction
 
 from app.models import Budget, BudgetComposition, BudgetService, Canteiro, CanteiroComposition
+from app.month_year import month_year
 from asphalt.application import transport_reference
 from mobilization.compositions import _default_bdi_id, _plan_for
 from own_items import compositions as own_compositions
@@ -123,7 +124,7 @@ def price_warnings(budget: Budget, rows: list[dict]) -> list[str]:
     codes = [code for code in codes if code not in informed]
     if not codes:
         return []
-    when = f"{budget.source_file_uf.upper()} {budget.monetary_base_date:%m/%Y}"
+    when = f"{budget.source_file_uf.upper()} {month_year(budget.monetary_base_date)}"
     try:
         found = get_sicro_prices().prices(
             codes, uf=budget.source_file_uf.upper(), data_base=budget.monetary_base_date.isoformat()

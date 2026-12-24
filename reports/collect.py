@@ -17,6 +17,7 @@ from typing import Callable
 from django.db.models import Q
 
 from app.models import Budget
+from app.month_year import month_year
 
 # Ordem das abas. "summary" e "spreadsheet" saem sempre.
 SECTIONS = (
@@ -381,7 +382,7 @@ def _input_origins(budget: Budget, codes: set[str]) -> dict[str, dict]:
         asphalt = item.source == BudgetInputSubstitution.Source.ASPHALT
         origin = {
             "origin": "ANP" if asphalt else "Cotação",
-            "published": item.quoted_at.strftime("%m-%Y") if item.quoted_at else "",
+            "published": month_year(item.quoted_at),
         }
         for code in (item.code, item.sicro_code):
             if code in codes:

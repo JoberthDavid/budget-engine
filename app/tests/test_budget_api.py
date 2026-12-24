@@ -397,7 +397,7 @@ class BudgetContentTests(BudgetApiTestCase):
 
         self.assertEqual(response.status_code, 400, response.content)
         self.assertIn(
-            "já está neste orçamento com data-base de referência 07/2023",
+            "já está neste orçamento com data-base de referência jul/2023",
             str(response.json()),
         )
         self.assertEqual(

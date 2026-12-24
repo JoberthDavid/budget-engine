@@ -21,6 +21,7 @@ from openpyxl.chart import BarChart, LineChart, Reference, ScatterChart, Series
 from openpyxl.worksheet.pagebreak import Break
 
 from app.models import Budget
+from app.month_year import month_year
 from reports.collect import REFERENCE_GROUPS, SECTION_LABELS, CompositionSheet, ReportData, number
 
 CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -231,7 +232,7 @@ def _summary(sheet: Sheet, data: ReportData) -> None:
             ("Projeto", f"{project.code} — {project.name}"),
             ("Orçamento", budget.description or f"Orçamento {budget.pk}"),
             ("UF de referência", budget.source_file_uf.upper()),
-            ("Data-base", budget.monetary_base_date.strftime("%m/%Y")),
+            ("Data-base", month_year(budget.monetary_base_date)),
             ("Metodologia", budget.get_methodology_display()),
             ("Sistema", budget.get_type_system_display()),
             ("Situação", budget.get_status_display()),
@@ -379,7 +380,7 @@ def _spreadsheet(sheet: Sheet, data: ReportData) -> None:
                 known = described.get(code)
                 sheet._row(columns, [
                     None, f"{item}.{index}", code, known.description if known else "", known.unit if known else "",
-                    composition.get("reference_base_date"), composition.get("factor"), composition.get("unit_cost"),
+                    _month(composition.get("reference_base_date")), composition.get("factor"), composition.get("unit_cost"),
                     composition.get("bdi_percent"), composition.get("unit_price"), composition.get("total_cost"),
                     composition.get("total_price"),
                 ], 1)
@@ -454,7 +455,7 @@ def _compositions(summary: Sheet, analytic: Sheet, data: ReportData) -> None:
         costs = result.get("costs") or {}
         used = item.services if item.principal else item.parents
         rows.append([
-            item.code, item.description, item.unit, _composition_kind(item), item.reference_base_date,
+            item.code, item.description, item.unit, _composition_kind(item), _month(item.reference_base_date),
             costs.get("fit_percentage") if item.result else None,
             result.get("unit_cost") if item.result else None,
             item.transport_unit_cost,
@@ -514,9 +515,8 @@ def _wrapped_height(text: str, width: float, *, line_height: float = 16, minimum
 
 
 def _month(value) -> str:
-    """'2023-07-01' → '07/2023'."""
-    text = str(value or "")
-    return f"{text[5:7]}/{text[:4]}" if len(text) >= 7 else text
+    """'2023-07-01' → 'jul/2023' (padrão das telas)."""
+    return month_year(value)
 
 
 def _band(sheet: Sheet, label: str, value, *, fill, fmt: str = "money", font=BOLD) -> None:
@@ -811,7 +811,7 @@ def _abc_services(sheet: Sheet, data: ReportData) -> None:
          Col("Custo unitário (R$)", "money"), Col("Custo total (R$)", "money"), Col("Preço total (R$)", "money"),
          Col("Participação (%)", "pct"), Col("Acumulada (%)", "pct"), Col("Classe"), Col("Serviços")],
         [[item.get("order"), item.get("composition_id"), descriptions.get(item.get("composition_id"), ""),
-          item.get("reference_base_date"), item.get("quantity"), item.get("unit_cost"), item.get("total_cost"),
+          _month(item.get("reference_base_date")), item.get("quantity"), item.get("unit_cost"), item.get("total_cost"),
           item.get("total_price"), item.get("participation"), item.get("accumulated_participation"),
           item.get("classification"), ", ".join(item.get("service_codes") or [])] for item in items],
     )
@@ -929,7 +929,7 @@ def _input_sheets(workbook: Workbook, data: ReportData) -> None:
             rows.append([
                 position, sicro_group if sicro else "", "SICRO" if sicro else origin["origin"],
                 budget.source_file_uf.upper() if sicro else "",
-                f"{budget.monetary_base_date:%m-%Y}" if sicro else origin.get("published", ""),
+                month_year(budget.monetary_base_date) if sicro else origin.get("published", ""),
                 item.get("code"), item.get("description"), item.get("unit"), *values,
             ])
         if not rows:
@@ -1615,7 +1615,7 @@ def build(data: ReportData) -> bytes:
     budget = data.budget
     workbook.report_context = (
         f"{budget.project.code} · {budget.source_file_uf.upper()} · "
-        f"Data-base {budget.monetary_base_date:%m/%Y} · "
+        f"Data-base {month_year(budget.monetary_base_date)} · "
         f"{budget.get_methodology_display()} · {budget.get_type_system_display()}"
     )
 

@@ -204,7 +204,7 @@ class ReportAPITests(ReportBase):
                 break
             labels.setdefault(label, row)
         self.assertGreaterEqual(sheet.row_dimensions[anchor].height, 32)
-        self.assertEqual(sheet.cell(anchor + 1, 8).value, "07/2023")
+        self.assertEqual(sheet.cell(anchor + 1, 8).value, "jul/2023")
         self.assertEqual(sheet.cell(anchor + 1, 9).value, "Onerado")
         self.assertEqual(sheet.cell(anchor + 2, 9).value, "Custo total (R$)")
         for label in ("EQUIPAMENTOS", "MÃO DE OBRA", "MATERIAL", "ATIVIDADES AUXILIARES", "TEMPO FIXO",
@@ -261,7 +261,7 @@ class ReportAPITests(ReportBase):
         for ws in book.worksheets:
             self.assertFalse(ws.sheet_view.showGridLines)
             self.assertEqual(ws.sheet_view.zoomScale, 90)
-            self.assertIn("Data-base 07/2023", ws["A3"].value or "")
+            self.assertIn("Data-base jul/2023", ws["A3"].value or "")
         budget_sheet = book["Orçamento"]
         self.assertEqual(budget_sheet["A5"].value, "Grupo")
         self.assertTrue(budget_sheet["A5"].fill.fgColor.rgb.endswith("D9E5F4"))
@@ -296,8 +296,8 @@ class ReportAPITests(ReportBase):
         self.assertEqual(book.sheetnames[2:], ["Mão de obra", "Materiais", "Equipamentos"])
         rows = [row for row in book["Materiais"].iter_rows(values_only=True) if isinstance(row[0], int)]
         # Ordem por código; SICRO com UF e data-base do orçamento; cotação com a data da cotação.
-        self.assertEqual(rows[0][:8], (1, None, "Cotação", None, "06-2023", "M0424", "Cimento", "kg"))
-        self.assertEqual(rows[1][:6], (2, "40", "SICRO", "DF", "07-2023", "M1943"))
+        self.assertEqual(rows[0][:8], (1, None, "Cotação", None, "jun/2023", "M0424", "Cimento", "kg"))
+        self.assertEqual(rows[1][:6], (2, "40", "SICRO", "DF", "jul/2023", "M1943"))
         equipment = [row for row in book["Equipamentos"].iter_rows(values_only=True)]
         header = next(row for row in equipment if row[0] == "Item")
         self.assertEqual(header[8:10], ("Custo produtivo onerado (R$/h)", "Custo improdutivo onerado (R$/h)"))
