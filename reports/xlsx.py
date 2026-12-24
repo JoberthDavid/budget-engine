@@ -495,6 +495,24 @@ SECTIONS = (
 )
 
 
+def _wrapped_height(text: str, width: float, *, line_height: float = 16, minimum: float = 32) -> float:
+    """Altura (pt) de uma linha com `text` quebrado numa coluna de `width`
+    caracteres, em negrito 11 pt (cabe ~0,85 caractere por unidade de largura)."""
+    per_line = max(int(width * 0.85), 1)
+    lines = 0
+    for paragraph in str(text).splitlines() or [""]:
+        words, current = paragraph.split(), 0
+        lines += 1
+        for word in words:
+            size = len(word) + (1 if current else 0)
+            if current and current + size > per_line:
+                lines += 1
+                current = len(word)
+            else:
+                current += size
+    return max(minimum, lines * line_height + 8)
+
+
 def _month(value) -> str:
     """'2023-07-01' → '07/2023'."""
     text = str(value or "")
@@ -569,6 +587,11 @@ def _analytic_block(sheet: Sheet, item: CompositionSheet, links: list, data: Rep
     produced.number_format = FORMATS["qty"]
     produced.font = BOLD
     sheet.ws.cell(anchor, 9, f"{item.unit or ''}/h" if item.unit else "").font = BOLD
+    for column in (1, 3, 6, 8, 9):
+        sheet.ws.cell(anchor, column).alignment = Alignment(vertical="center")
+    # Descrição longa da composição: a linha cresce para mostrar o texto todo
+    # (o Excel não ajusta sozinho a altura de linha com texto quebrado).
+    sheet.ws.row_dimensions[anchor].height = _wrapped_height(item.description or "", ANALYTIC_WIDTHS[1])
     sheet.row += 1
 
     used = item.services if item.principal else item.parents

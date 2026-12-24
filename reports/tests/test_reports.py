@@ -203,6 +203,7 @@ class ReportAPITests(ReportBase):
             if sheet.cell(row, 1).value == "P2":
                 break
             labels.setdefault(label, row)
+        self.assertGreaterEqual(sheet.row_dimensions[anchor].height, 32)
         self.assertEqual(sheet.cell(anchor + 1, 8).value, "07/2023")
         self.assertEqual(sheet.cell(anchor + 1, 9).value, "Onerado")
         self.assertEqual(sheet.cell(anchor + 2, 9).value, "Custo total (R$)")
@@ -523,3 +524,15 @@ class ChartsAndMapsTests(ReportBase):
                                                                           "distribuidora", "refinaria"])
         png = render_map(center, "Canteiro de obras", points, [MapLegend("refinaria", "Refinaria", "#C2620A")])
         self.assertEqual(Image.open(BytesIO(png)).size, (1200, 800))
+
+
+class WrappedHeightTests(TestCase):
+    def test_descricao_longa_aumenta_a_linha(self):
+        from reports.xlsx import ANALYTIC_WIDTHS, _wrapped_height
+
+        short = _wrapped_height("Roçada manual", ANALYTIC_WIDTHS[1])
+        long = _wrapped_height(" ".join(["Escavação, carga e transporte de material de 1ª categoria"] * 3),
+                               ANALYTIC_WIDTHS[1])
+        self.assertEqual(short, 32)
+        self.assertGreater(long, short)
+        self.assertEqual(long, 4 * 16 + 8)
