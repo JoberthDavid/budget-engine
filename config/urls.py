@@ -27,6 +27,7 @@ from bdi.api.views import (
     list_bdis,
 )
 from ner.api.budget_ner import budget_ner
+from app.api.site_views import budget_site_map
 from ner.api.views import create_ner_calculation
 from quotations.api.views import (
     budget_quotation_detail,
@@ -106,6 +107,7 @@ urlpatterns = [
     ),
     path("ner/calculations", create_ner_calculation, name="create-ner-calculation"),
     path("budgets/<int:budget_id>/ner", budget_ner, name="budget-ner"),
+    path("budgets/<int:budget_id>/site-map", budget_site_map, name="budget-site-map"),
     path(
         "budgets/<int:budget_id>/abc/compositions",
         budget_abc_compositions,

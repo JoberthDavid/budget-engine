@@ -91,3 +91,44 @@ class SitePointTests(TestCase):
         body = self.canteiro(site_latitude="-15.500000", site_longitude="-47.900000")
         self.assertNotIn("site_messages", body)
         self.assertEqual(BudgetMowingWorkload.objects.get(budget=self.budget).calculation_id, workload.calculation_id)
+
+
+class SiteMapTests(SitePointTests):
+    def test_mapa_com_canteiro_estacoes_do_ner_e_origens(self):
+        class FakePrices:
+            def origins(self):
+                return [
+                    SimpleNamespace(id=1, name="REGAP", kind="refinaria", municipality="Betim", uf="MG",
+                                    latitude=D("-19.977100"), longitude=D("-44.095700"), active=True),
+                    SimpleNamespace(id=2, name="Sem coordenadas", kind="distribuidora", municipality="", uf="GO",
+                                    latitude=None, longitude=None, active=True),
+                    SimpleNamespace(id=3, name="Inativa", kind="distribuidora", municipality="", uf="GO",
+                                    latitude=D("-16"), longitude=D("-49"), active=False),
+                ]
+
+        url = f"/budgets/{self.budget.pk}/site-map"
+        with patch("asphalt.application.get_asphalt_prices", return_value=FakePrices()):
+            body = self.client.get(url).json()
+            self.assertEqual(body["site"], {"latitude": None, "longitude": None})
+            self.assertIsNone(body["ner"])
+            self.assertEqual([(item["id"], item["straight_km"]) for item in body["origins"]], [(1, None)])
+
+            self.link_ner("-15.100000")
+            body = self.client.get(url).json()
+        self.assertEqual(body["site"], {"latitude": "-15.100000", "longitude": "-47.900000"})
+        self.assertEqual(body["ner"]["latitude"], "-15.100000")
+        self.assertEqual(len(body["ner"]["stations"]), 2)
+        self.assertEqual(body["origins"][0]["kind"], "refinaria")
+        self.assertIsNotNone(body["origins"][0]["straight_km"])
+
+    def test_sem_pricebook_o_mapa_vem_sem_origens(self):
+        from quotations.domain.sicro import PricebookError
+
+        class Down:
+            def origins(self):
+                raise PricebookError("fora do ar")
+
+        with patch("asphalt.application.get_asphalt_prices", return_value=Down()):
+            body = self.client.get(f"/budgets/{self.budget.pk}/site-map").json()
+        self.assertEqual(body["origins"], [])
+        self.assertIn("fora do ar", body["messages"][0])
