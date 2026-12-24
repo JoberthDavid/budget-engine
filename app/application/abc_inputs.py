@@ -21,6 +21,7 @@ mudar quantidades ou fatores refaz apenas a soma.
 
 from __future__ import annotations
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
@@ -46,6 +47,8 @@ GROUPS = ("MA", "MO", "EQ")
 
 # Chamadas simultâneas ao composition-engine, uma por composição distinta.
 MAX_WORKERS = 4
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -182,6 +185,10 @@ def value_compositions(
 
     calculated: dict[tuple[str, str], ValuedComposition] = {}
 
+    # Calculador em lote: uma chamada por data-base de referência; o que o
+    # lote não trouxer (lote fora do ar) segue pelo caminho de antes.
+    missing = _value_in_batch(port, request, missing, calculated, issues)
+
     if missing:
         with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(missing))) as pool:
             for key, result, error in pool.map(value, missing):
@@ -204,6 +211,55 @@ def value_compositions(
     valued.update(calculated)
 
     return valued, issues, CacheStats(hits=hits, misses=len(missing), refreshed=refresh)
+
+
+def _value_in_batch(port, request, missing, calculated, issues) -> list[tuple[str, str]]:
+    """Valoriza em lote (value_inputs_many) o que falta, quando o porto
+    valoriza em lote. Preenche calculated e issues como o caminho de
+    antes e devolve o que ainda falta."""
+    if getattr(port, "supports_batch", False) is not True or not missing:
+        return missing
+
+    by_reference: dict[str, list[str]] = {}
+    for composition_id, reference_base_date in missing:
+        by_reference.setdefault(reference_base_date, []).append(composition_id)
+
+    remaining: list[tuple[str, str]] = []
+    for reference_base_date, codes in by_reference.items():
+        try:
+            valued = port.value_inputs_many(
+                source_file_uf=request.source_file_uf,
+                methodology=request.methodology,
+                type_system=request.type_system,
+                monetary_base_date=request.monetary_base_date,
+                reference_base_date=reference_base_date,
+                codes=codes,
+                input_values=request.input_values or (),
+                compositions=request.structures_for(reference_base_date),
+            )
+        except Exception as exc:  # noqa: BLE001 - volta ao caminho de antes
+            logger.warning("Valorização em lote indisponível (%s); uma composição por vez.", exc)
+            remaining.extend((code, reference_base_date) for code in codes)
+            continue
+
+        for code in codes:
+            result = valued.get(code)
+            key = (code, reference_base_date)
+            if result is None:
+                remaining.append(key)
+            elif isinstance(result, Exception):
+                issues.append(
+                    ValidationIssue(
+                        code="COMPOSITION_CALCULATION_ERROR",
+                        severity="CRITICAL",
+                        entity="CompositionItem",
+                        entity_id=code,
+                        message=str(result),
+                    )
+                )
+            else:
+                calculated[key] = result
+    return remaining
 
 
 def _empty_entry(item) -> dict:

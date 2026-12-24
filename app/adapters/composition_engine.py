@@ -68,6 +68,7 @@ class _BatchResponse(BaseModel):
 
 GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicao/"
 BATCH_GATEWAY_PATH = "/api/integrations/composition-engine/calcular-composicoes-lote/"
+INPUTS_BATCH_GATEWAY_PATH = "/api/integrations/composition-engine/valorizar-insumos-composicoes-lote/"
 INPUTS_GATEWAY_PATH = "/api/integrations/composition-engine/valorizar-insumos-composicao/"
 DETAIL_GATEWAY_PATH = "/api/integrations/composition-engine/calcular-detalhe-composicao/"
 
@@ -84,6 +85,28 @@ def _input_values_payload(input_values) -> dict:
     return {
         "input_values": [item.engine_data() for item in input_values]
     }
+
+
+def _valued_composition(body) -> ValuedComposition:
+    """Resposta do /inputs (avulsa ou um item do lote) → ValuedComposition."""
+    try:
+        result = _CompositionInputsResponse.model_validate(body)
+    except ValidationError as exc:
+        raise CompositionEngineContractError(
+            "Resposta incompatível com o contrato do composition-engine."
+        ) from exc
+
+    return ValuedComposition(
+        composition_id=result.composition_id,
+        reference_base_date=result.reference_base_date,
+        unit_cost=result.unit_cost,
+        inputs_cost=result.inputs_cost,
+        fic_cost=result.fic_cost,
+        unallocated_cost=result.unallocated_cost,
+        inputs=tuple(
+            ValuedInput(**item.model_dump()) for item in result.inputs
+        ),
+    )
 
 
 class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort):
@@ -267,24 +290,61 @@ class CompositionEngineAdapter(CompositionCalculatorPort, CompositionInputsPort)
             },
         )
 
-        try:
-            result = _CompositionInputsResponse.model_validate(body)
-        except ValidationError as exc:
+        return _valued_composition(body)
+
+    def value_inputs_many(
+        self,
+        *,
+        source_file_uf: str,
+        methodology: str,
+        type_system: str,
+        monetary_base_date: str,
+        reference_base_date: str,
+        codes: list[str],
+        input_values: tuple = (),
+        compositions: tuple = (),
+    ) -> dict[str, ValuedComposition | Exception]:
+        """Insumos valorizados de várias composições da mesma data-base de
+        referência numa chamada. Por código, o mesmo ValuedComposition do
+        value_inputs() ou o erro que ele levantaria. Erro do lote inteiro
+        sobe, e quem chamou volta ao value_inputs()."""
+        self._validate_configuration()
+
+        body = self._post(
+            INPUTS_BATCH_GATEWAY_PATH,
+            composition_id=f"lote de {len(codes)} composições",
+            payload={
+                "source_file_uf": source_file_uf,
+                "methodology": methodology,
+                "type_system": type_system,
+                "monetary_base_date": monetary_base_date,
+                "reference_base_date": reference_base_date,
+                "codes": list(codes),
+                **_input_values_payload(input_values),
+                **({"compositions": list(compositions)} if compositions else {}),
+            },
+        )
+
+        results = body.get("results") if isinstance(body, dict) else None
+        if not isinstance(results, list):
             raise CompositionEngineContractError(
                 "Resposta incompatível com o contrato do composition-engine."
-            ) from exc
+            )
 
-        return ValuedComposition(
-            composition_id=result.composition_id,
-            reference_base_date=result.reference_base_date,
-            unit_cost=result.unit_cost,
-            inputs_cost=result.inputs_cost,
-            fic_cost=result.fic_cost,
-            unallocated_cost=result.unallocated_cost,
-            inputs=tuple(
-                ValuedInput(**item.model_dump()) for item in result.inputs
-            ),
-        )
+        valued: dict[str, ValuedComposition | Exception] = {}
+        for item in results:
+            code = str(item.get("composition_id", ""))
+            if item.get("valuation") is None:
+                detail = item.get("error")
+                # A mesma mensagem do 404 do value_inputs().
+                valued[code] = CompositionNotFoundError(
+                    f"Composição {code} sem dados para o cálculo: {detail}"
+                    if detail
+                    else f"Composição não encontrada: {code}"
+                )
+                continue
+            valued[code] = _valued_composition(item["valuation"])
+        return valued
 
     def calculate_detail(
         self,

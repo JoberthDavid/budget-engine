@@ -313,3 +313,32 @@ def test_calculate_many_manda_os_itens_e_devolve_resultado_ou_erro_por_item():
     assert isinstance(error, CompositionNotFoundError)
     assert "9999999 sem dados para o cálculo" in str(error)
     assert CompositionEngineAdapter.supports_batch is True
+
+
+def test_value_inputs_many_devolve_a_valorizacao_ou_o_erro_por_codigo():
+    from app.adapters.composition_engine import INPUTS_BATCH_GATEWAY_PATH
+
+    valuation = {
+        "composition_id": "1416201", "reference_base_date": "2023-07-01", "unit_cost": "10",
+        "inputs_cost": "9", "fic_cost": "0.5", "unallocated_cost": "1",
+        "inputs": [{"group": "MA", "code": "M001", "description": "Areia", "unit": "m3",
+                    "quantity": "1", "unit_price": "9", "total_cost": "9"}],
+    }
+    adapter, session = _adapter(
+        _response(200, {"reference_base_date": "2023-07-01", "monetary_base_date": "2017-01-01", "results": [
+            {"composition_id": "1416201", "error": None, "valuation": valuation},
+            {"composition_id": "9999999", "error": "Composition not found: 9999999", "valuation": None},
+        ]})
+    )
+
+    result = adapter.value_inputs_many(
+        source_file_uf="DF", methodology="SC", type_system="ON", monetary_base_date="2017-01-01",
+        reference_base_date="2023-07-01", codes=["1416201", "9999999"],
+    )
+
+    args, kwargs = session.post.call_args
+    assert args == (f"https://manifold.example{INPUTS_BATCH_GATEWAY_PATH}",)
+    assert kwargs["json"]["codes"] == ["1416201", "9999999"]
+    assert result["1416201"].unit_cost == Decimal("10")
+    assert result["1416201"].inputs[0].code == "M001"
+    assert isinstance(result["9999999"], CompositionNotFoundError)
