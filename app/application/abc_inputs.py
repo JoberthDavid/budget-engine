@@ -187,11 +187,11 @@ def value_compositions(
 
     # Calculador em lote: uma chamada por data-base de referência; o que o
     # lote não trouxer (lote fora do ar) segue pelo caminho de antes.
-    missing = _value_in_batch(port, request, missing, calculated, issues)
+    remaining = _value_in_batch(port, request, missing, calculated, issues)
 
-    if missing:
-        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(missing))) as pool:
-            for key, result, error in pool.map(value, missing):
+    if remaining:
+        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(remaining))) as pool:
+            for key, result, error in pool.map(value, remaining):
                 if error is not None:
                     issues.append(
                         ValidationIssue(
