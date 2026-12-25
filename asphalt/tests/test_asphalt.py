@@ -1092,13 +1092,14 @@ class PricesManyAdapterTests(SimpleTestCase):
             response([row("GO", 1, "2023-06-01", "3.1"), row("MG", 1, "2023-05-01", "3.0")]),  # UF, página 1
             response([row("GO", 1, "2023-07-01", "3.2")]),  # UF, página 2 (menor que a página)
             response([row("CO", 2, "2023-07-01", "2.5"), row("SE", 2, "2023-06-01", "2.4")]),  # regiões
+            response([]),  # regiões, página 2 (a 1 veio cheia)
         ]
         adapter = PricebookAsphaltAdapter(base_url="https://m", token="t", session=session)
 
         with patch.object(adapters, "PAGE", 2):
             prices = adapter.prices_many(["GO", "MG"], date(2023, 7, 1))
 
-        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(session.get.call_count, 4)
         first = session.get.call_args_list[0].kwargs["params"]
         self.assertEqual((first["scope"], first["locality__in"], first["offset"]), ("UF", "GO,MG", "0"))
         self.assertEqual(session.get.call_args_list[2].kwargs["params"]["locality__in"], "CO,SE")
