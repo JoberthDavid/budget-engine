@@ -252,7 +252,18 @@ def build_report(budget: Budget) -> AsphaltReport:
 
     anp: dict[str, dict] = {}
     if products:
-        for uf in sorted({origin.uf for origin in origins}):
+        ufs = sorted({origin.uf for origin in origins})
+        # Todas as UFs de origem em duas consultas; sem isso (porto antigo
+        # ou erro), uma UF por vez, como antes.
+        prices_many = getattr(port, "prices_many", None)
+        if prices_many is not None:
+            try:
+                anp = prices_many(ufs, target)
+            except PricebookError:
+                anp = {}
+        for uf in ufs:
+            if uf in anp:
+                continue
             try:
                 anp[uf] = port.prices(uf, target)
             except PricebookError as exc:

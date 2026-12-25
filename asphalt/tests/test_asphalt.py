@@ -1039,3 +1039,69 @@ class GeneratedItemsFollowProjectTests(AsphaltCompositionBase):
             AsphaltComposition=AsphaltComposition, CanteiroComposition=CanteiroComposition,
             MobilizationComposition=MobilizationComposition,
         ), [])
+
+
+class FakeAsphaltMany(FakeAsphalt):
+    """Pricebook com prices_many: as UFs de origem numa chamada."""
+
+    def __init__(self):
+        super().__init__()
+        self.many_calls = []
+
+    def prices_many(self, ufs, target):
+        self.many_calls.append((list(ufs), target))
+        return {uf: dict(self.prices_table.get(uf, {})) for uf in ufs}
+
+
+class AsphaltPricesManyTests(AsphaltBase):
+    def setUp(self):
+        super().setUp()
+        self.asphalt = FakeAsphaltMany()
+        patcher = patch("asphalt.application.get_asphalt_prices", return_value=self.asphalt)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_ufs_de_origem_numa_chamada_com_o_mesmo_preco(self):
+        body = self.configure()
+
+        self.assertEqual(self.asphalt.price_calls, [])
+        self.assertTrue(self.asphalt.many_calls)
+        self.assertTrue(all(ufs == ["GO", "MG"] for ufs, _ in self.asphalt.many_calls))
+        cap = body["products"][0]
+        refinery = {item["origin_id"]: item for item in cap["origins"]}[self.refinery.id]
+        self.assertEqual(refinery["price_with_taxes"], "5927.8351")  # o mesmo do teste de uma UF por vez
+
+
+class PricesManyAdapterTests(SimpleTestCase):
+    def test_duas_consultas_paginadas_e_a_regiao_completa_a_uf(self):
+        from unittest.mock import Mock
+
+        from asphalt import adapters
+        from asphalt.adapters import PricebookAsphaltAdapter
+
+        def response(rows):
+            item = Mock(status_code=200)
+            item.json.return_value = {"results": rows}
+            return item
+
+        row = lambda locality, product, month_, price: {  # noqa: E731
+            "locality": locality, "product": product, "month": month_, "price": price,
+        }
+        session = Mock()
+        session.get.side_effect = [
+            response([row("GO", 1, "2023-06-01", "3.1"), row("MG", 1, "2023-05-01", "3.0")]),  # UF, página 1
+            response([row("GO", 1, "2023-07-01", "3.2")]),  # UF, página 2 (menor que a página)
+            response([row("CO", 2, "2023-07-01", "2.5"), row("SE", 2, "2023-06-01", "2.4")]),  # regiões
+        ]
+        adapter = PricebookAsphaltAdapter(base_url="https://m", token="t", session=session)
+
+        with patch.object(adapters, "PAGE", 2):
+            prices = adapter.prices_many(["GO", "MG"], date(2023, 7, 1))
+
+        self.assertEqual(session.get.call_count, 3)
+        first = session.get.call_args_list[0].kwargs["params"]
+        self.assertEqual((first["scope"], first["locality__in"], first["offset"]), ("UF", "GO,MG", "0"))
+        self.assertEqual(session.get.call_args_list[2].kwargs["params"]["locality__in"], "CO,SE")
+        self.assertEqual(prices["GO"][1].price, D("3200.0000"))  # o mais recente das duas páginas
+        self.assertEqual(prices["GO"][2].locality, "região CO")
+        self.assertEqual(prices["MG"][2].locality, "região SE")

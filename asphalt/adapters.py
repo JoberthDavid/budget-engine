@@ -24,6 +24,8 @@ KG_PER_TON = Decimal("1000")
 PRICE = Decimal("0.0001")
 # Meses para trás a procurar o último preço publicado.
 LOOKBACK_MONTHS = 24
+# Linhas por página na consulta de várias localidades.
+PAGE = 1000
 REGIONS = {
     "N": ("AC", "AM", "AP", "PA", "RO", "RR", "TO"),
     "NE": ("AL", "BA", "CE", "MA", "PB", "PE", "PI", "RN", "SE"),
@@ -88,21 +90,48 @@ class PricebookAsphaltAdapter(_PricebookReader):
             },
         )
         found: dict[int, AnpPrice] = {}
-        try:
-            for row in rows:
-                if row.get("price") in (None, ""):
-                    continue
-                price = AnpPrice(
-                    month=date.fromisoformat(row["month"]),
-                    price=(Decimal(str(row["price"])) * KG_PER_TON).quantize(PRICE),
-                    locality=f"{locality}" if scope == "UF" else f"região {locality}",
-                )
-                code = int(row["product"])
-                if code not in found or price.month > found[code].month:
-                    found[code] = price
-        except _CONTRACT_ERRORS as exc:
-            raise PricebookError("Resposta dos preços da ANP fora do contrato do pricebook-engine.") from exc
+        for row in rows:
+            _keep_latest(found, row, scope, locality)
         return found
+
+    def _latest_many(self, scope: str, localities: list[str], target: date) -> dict[str, dict[int, AnpPrice]]:
+        """O _latest de várias localidades numa consulta (locality__in),
+        página a página."""
+        found: dict[str, dict[int, AnpPrice]] = {locality: {} for locality in localities}
+        offset = 0
+        while True:
+            rows = self._rows(
+                PRICES_PATH,
+                {
+                    "scope": scope,
+                    "locality__in": ",".join(localities),
+                    "month_after": months_back(target, LOOKBACK_MONTHS).isoformat(),
+                    "month_before": target.replace(day=1).isoformat(),
+                    "limit": str(PAGE),
+                    "offset": str(offset),
+                },
+            )
+            for row in rows:
+                locality = str(row.get("locality", "")).upper()
+                if locality in found:
+                    _keep_latest(found[locality], row, scope, locality)
+            if len(rows) < PAGE:
+                return found
+            offset += PAGE
+
+    def prices_many(self, ufs: list[str], target: date) -> dict[str, dict[int, AnpPrice]]:
+        """O prices() de várias UFs com duas consultas (as UFs e as regiões
+        delas), em vez de duas por UF."""
+        ufs = sorted({uf.upper() for uf in ufs})
+        if not ufs:
+            return {}
+        by_uf = self._latest_many("UF", ufs, target)
+        regions = sorted({REGION_OF[uf] for uf in ufs if uf in REGION_OF})
+        by_region = self._latest_many("RG", regions, target) if regions else {}
+        for uf in ufs:
+            for code, price in by_region.get(REGION_OF.get(uf, ""), {}).items():
+                by_uf[uf].setdefault(code, price)
+        return by_uf
 
     def prices(self, uf: str, target: date) -> dict[int, AnpPrice]:
         """Último preço (R$/t) de cada produto da ANP (id) até o mês da
@@ -114,6 +143,23 @@ class PricebookAsphaltAdapter(_PricebookReader):
             for code, price in self._latest("RG", region, target).items():
                 found.setdefault(code, price)
         return found
+
+
+def _keep_latest(found: dict[int, AnpPrice], row: dict, scope: str, locality: str) -> None:
+    """Guarda o preço da linha se for o mais recente do produto."""
+    try:
+        if row.get("price") in (None, ""):
+            return
+        price = AnpPrice(
+            month=date.fromisoformat(row["month"]),
+            price=(Decimal(str(row["price"])) * KG_PER_TON).quantize(PRICE),
+            locality=f"{locality}" if scope == "UF" else f"região {locality}",
+        )
+        code = int(row["product"])
+    except _CONTRACT_ERRORS as exc:
+        raise PricebookError("Resposta dos preços da ANP fora do contrato do pricebook-engine.") from exc
+    if code not in found or price.month > found[code].month:
+        found[code] = price
 
 
 def _decimal_or_none(value):
