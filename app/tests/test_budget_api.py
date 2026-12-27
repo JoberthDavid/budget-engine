@@ -579,6 +579,24 @@ class BudgetBDILinkTests(BudgetApiTestCase):
         self.assertEqual([item["id"] for item in detail["bdis"]], [link["id"]])
         self.assertEqual(detail["bdis"][0]["composition_count"], 1)
 
+    def test_link_brings_the_bdi_percent_over_direct_cost(self):
+        from decimal import Decimal
+
+        from bdi.models import BDIQuota
+
+        BDIQuota.objects.create(
+            bdi=self.bdi, group="A", description="ADMINISTRAÇÃO CENTRAL",
+            percentage=Decimal("3.000000"), variable="AC", base="CD",
+        )
+        BDIQuota.objects.create(
+            bdi=self.bdi, group="D", description="LUCRO",
+            percentage=Decimal("8.000000"), variable="L", base="CD",
+        )
+        link = self.link(self.bdi.id).json()
+        self.assertEqual(link["bdi_percent"], "11.0000")
+        detail = self.client.get(f"/budgets/{self.budget['id']}").json()
+        self.assertEqual(detail["bdis"][0]["bdi_percent"], "11.0000")
+
         listed = self.client.get(f"/budgets/{self.budget['id']}/bdis").json()
         self.assertEqual(listed, detail["bdis"])
 

@@ -413,6 +413,9 @@ class BudgetBDISerializer(serializers.ModelSerializer):
     bdi_name = serializers.CharField(source="bdi.name", read_only=True)
     bdi_slug = serializers.CharField(source="bdi.slug", read_only=True)
     composition_count = serializers.SerializerMethodField()
+    # BDI sobre o custo direto (%), o mesmo que o cálculo do orçamento usa;
+    # None quando as parcelas não fecham um resultado válido.
+    bdi_percent = serializers.SerializerMethodField()
 
     class Meta:
         model = BudgetBDI
@@ -421,6 +424,7 @@ class BudgetBDISerializer(serializers.ModelSerializer):
             "bdi_id",
             "bdi_name",
             "bdi_slug",
+            "bdi_percent",
             "composition_count",
             "created_at",
         )
@@ -428,6 +432,14 @@ class BudgetBDISerializer(serializers.ModelSerializer):
 
     def get_composition_count(self, obj) -> int:
         return obj.compositions.count()
+
+    def get_bdi_percent(self, obj) -> str | None:
+        from bdi.services.bdi_calculation import BDICalculationError, calculate_bdi
+
+        try:
+            return str(calculate_bdi(obj.bdi.quotas.all()).bdi_over_cd)
+        except BDICalculationError:
+            return None
 
     def validate_bdi_id(self, value):
         budget = self.context["budget"]
