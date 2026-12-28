@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from app.models import Budget, BudgetComposition, BudgetService, Project
+from app.models import CompositionInputsCache, Budget, BudgetComposition, BudgetService, Project
 from app.ports.composition_calculator import (
     CompositionNotFoundError,
     ValuedComposition,
@@ -160,6 +160,20 @@ class BudgetABCInputsAPITests(ABCInputsFixture):
         self.assertEqual(curve["fic_cost"], "87.00")
         self.assertEqual(curve["rounding"], "0.00")
         self.assertEqual(curve["group_totals"], {"MA": "4470.00", "MO": "343.00", "EQ": "300.00"})
+
+    def test_diferenca_vem_detalhada_por_composicao(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        self.assertEqual(self.get().json()["curve"]["rounding_by_composition"], [])
+        # 1,00 por unidade da 0307731 sem insumo nem FIC.
+        changed = replace(VALUED["0307731"], unit_cost=Decimal("81.00"))
+        CompositionInputsCache.objects.all().delete()
+        with patch.dict(VALUED, {"0307731": changed}):
+            curve = self.get().json()["curve"]
+        diff = Decimal(curve["rounding"])
+        self.assertGreater(diff, 0)
+        self.assertEqual(curve["rounding_by_composition"], [{"composition_id": "0307731", "value": str(diff)}])
 
     def test_cada_composicao_e_valorizada_uma_vez_com_o_contexto_do_orcamento(self):
         self.get()

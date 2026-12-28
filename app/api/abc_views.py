@@ -273,6 +273,10 @@ def _inputs_data(result: AbcInputsResult, groups: tuple[str, ...]) -> dict:
         "inputs_cost": result.inputs_cost,
         "fic_cost": result.fic_cost,
         "rounding": result.rounding,
+        # As composições que mais pesam na diferença (diagnóstico).
+        "rounding_by_composition": [
+            {"composition_id": code, "value": value} for code, value in result.rounding_by_composition
+        ],
         "group_totals": {curve.group: curve.total_cost for curve in result.groups},
         "groups": [
             {

@@ -100,6 +100,8 @@ class AbcInputsResult:
     # compositions_cost - inputs_cost - fic_cost: arredondamentos.
     rounding: Decimal
     groups: tuple[AbcInputGroupCurve, ...]
+    # De onde vem a diferença: (composição, valor), as maiores primeiro.
+    rounding_by_composition: tuple[tuple[str, Decimal], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -292,6 +294,7 @@ def build_input_curves(
     entries: dict[tuple[str, str], dict] = {}
     compositions_cost = Decimal("0")
     fic_cost = Decimal("0")
+    residuals: dict[str, Decimal] = {}
 
     for service in request.services:
         for item in service.compositions:
@@ -301,6 +304,13 @@ def build_input_curves(
 
             compositions_cost += (composition.unit_cost * amount).quantize(CENTS)
             fic_cost += composition.fic_cost * amount
+            # Parte da composição que não vai para insumo nem FIC.
+            residual = (
+                composition.unit_cost
+                - sum((valued_input.total_cost for valued_input in composition.inputs), Decimal("0"))
+                - composition.fic_cost
+            ) * amount
+            residuals[item.composition_id] = residuals.get(item.composition_id, Decimal("0")) + residual
 
             for valued_input in composition.inputs:
                 entry = entries.setdefault(
@@ -336,6 +346,11 @@ def build_input_curves(
         fic_cost=fic_cost,
         rounding=compositions_cost - inputs_cost - fic_cost,
         groups=groups,
+        rounding_by_composition=tuple(
+            (code, value.quantize(CENTS))
+            for code, value in sorted(residuals.items(), key=lambda pair: -abs(pair[1]))[:10]
+            if abs(value) >= Decimal("0.01")
+        ),
     )
 
 
