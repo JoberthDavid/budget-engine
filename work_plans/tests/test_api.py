@@ -309,6 +309,36 @@ class WorkPlanScheduleTests(WorkPlanTestCase):
         )
         self.assertEqual(refused.status_code, 409)
 
+    def test_digitadas_sem_cronograma_proprio_adota_os_meses_dos_planos(self):
+        patcher = patch("app.api.schedule_views.get_calculate_budget", side_effect=fake_calculate)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        first = self.create_plan("2026")
+        self.measure_default(first)
+        second = self.create_plan("2027", start="2027-01-01", end="2027-12-31", mode="REPEAT", source_plan_id=first.pk)
+        self.put_schedule(first, "2026-12-01", 2)
+        self.put_schedule(second, "2027-01-01", 1)
+
+        data = self.client.get(f"/budgets/{self.budget.pk}/schedule").data
+        self.assertTrue(data["aggregated"])  # só leitura
+        self.assertTrue(data["plans_calendar"])
+        schedule = data["schedule"]
+        self.assertEqual(schedule["start_month"], "2026-12-01")
+        services = {s["code"]: s for s in schedule["services"]}
+        self.assertNotIn("03.01", services)  # fora dos planos
+        # Percentuais dos planos (25/75) sobre o valor do orçamento (quantidade digitada 1).
+        self.assertEqual(services["01.01"]["percentages"], ["25.0000", "75.0000"])
+        self.assertEqual(services["01.01"]["quantity"], "1.0000")
+        self.assertEqual(services["01.01"]["values"], ["31.25", "93.75"])
+        self.assertEqual(schedule["totals"]["total_value"], "1125.00")
+
+        # Com cronograma próprio, vale o do orçamento.
+        own = self.client.put(
+            f"/budgets/{self.budget.pk}/schedule", {"duration_months": 1, "start_month": "2026-01-01"}, format="json"
+        )
+        self.assertEqual(own.status_code, 200, own.data)
+        self.assertNotIn("plans_calendar", own.data)
+
 
 class ServiceGroupAPITests(WorkPlanTestCase):
     def test_cria_grupo_liga_servico_e_aparece_no_orcamento(self):

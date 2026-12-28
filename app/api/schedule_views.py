@@ -223,6 +223,9 @@ def _schedule_response(budget: Budget) -> Response:
 
     schedule = BudgetSchedule.objects.filter(budget=budget).first()
     if schedule is None:
+        adopted = _plans_calendar_schedule(budget)
+        if adopted is not None:
+            return Response(_decimals_as_strings(adopted))
         return Response(
             {
                 "budget_id": budget.pk,
@@ -247,6 +250,44 @@ def _schedule_response(budget: Budget) -> Response:
         "issues": [_issue_data(issue) for issue in issues],
     }
     return Response(_decimals_as_strings(data))
+
+
+def _plans_calendar_schedule(budget: Budget) -> dict | None:
+    """Quantidades digitadas e sem cronograma próprio: adota os meses e os
+    percentuais da soma dos cronogramas dos planos, sobre os valores do
+    orçamento (o total bate com o orçamento). Só leitura, como a soma.
+    None se nenhum plano tem cronograma."""
+    from types import SimpleNamespace
+
+    from work_plans.schedule import aggregated_budget_schedule
+
+    aggregated = aggregated_budget_schedule(budget)
+    block = aggregated["schedule"]
+    if block is None:
+        return None
+    header = SimpleNamespace(
+        duration_months=block["duration_months"],
+        start_month=date.fromisoformat(block["start_month"]),
+        updated_at=SimpleNamespace(isoformat=lambda: block["updated_at"]),
+    )
+    # Serviço sem valor no plano (sem cálculo) fica com a distribuição uniforme.
+    percentages = {
+        row["service_id"]: tuple(row["percentages"])
+        for row in block["services"]
+        if sum(row["percentages"]) > 0
+    }
+    planned = {row["service_id"] for row in block["services"]}
+    services = [service for service in budget.services.all() if service.pk in planned]
+    calculation_id, calculated, issues = get_calculate_budget().execute(
+        budget_calculation_request(budget)
+    )
+    return {
+        **aggregated,
+        "calculation_id": calculation_id,
+        "plans_calendar": True,
+        "schedule": schedule_block(header, services, percentages, calculated),
+        "issues": [_issue_data(issue) for issue in issues] + aggregated["issues"],
+    }
 
 
 def _save_schedule(budget: Budget, payload: dict) -> None:
