@@ -31,6 +31,19 @@ class ABCInputsCacheTests(ABCInputsFixture):
         self.assertEqual(self.called(), [])
         self.assertEqual(second["curve"], first["curve"])
 
+    def test_valorizacao_de_versao_anterior_e_recalculada(self):
+        # Antes da versão 2, os arredondamentos do SICRO não iam para os insumos.
+        self.get()
+        self.called()
+        for row in CompositionInputsCache.objects.all():
+            row.payload.pop("version")
+            row.save()
+
+        body = self.get().json()
+        self.assertEqual(body["cache"], {"hits": 0, "misses": 2, "refreshed": False})
+        self.assertEqual(len(self.called()), 2)
+        self.assertTrue(all(row.payload["version"] == 2 for row in CompositionInputsCache.objects.all()))
+
     def test_mudar_quantidade_nao_recalcula_composicoes(self):
         self.get()
         self.called()

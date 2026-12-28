@@ -34,6 +34,11 @@ _DECIMAL_FIELDS = (
 # Lote de chaves por consulta (limite de parâmetros do SQLite).
 _BATCH = 100
 
+# Versão da valorização no payload. 2: o composition-engine atribui os
+# arredondamentos do SICRO aos insumos, nível a nível; linhas de versão
+# anterior não valem e são recalculadas.
+CACHE_VERSION = 2
+
 
 def _text(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
@@ -45,6 +50,7 @@ def _decimal(value: str | None) -> Decimal | None:
 
 def to_payload(valued: ValuedComposition) -> dict:
     return {
+        "version": CACHE_VERSION,
         "composition_id": valued.composition_id,
         "reference_base_date": valued.reference_base_date,
         "unit_cost": str(valued.unit_cost),
@@ -136,7 +142,7 @@ class DjangoCompositionInputsCache(CompositionInputsCachePort):
             )
             for row in rows:
                 key = _key_of(row)
-                if key in wanted:
+                if key in wanted and row.payload.get("version") == CACHE_VERSION:
                     found[key] = from_payload(row.payload)
 
         return found
