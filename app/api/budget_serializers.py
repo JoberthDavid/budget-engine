@@ -108,6 +108,8 @@ class BudgetCompositionSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         fit_applies = validated_data.pop("fit_applies", None)
         instance = super().update(instance, validated_data)
+        # Transportes importados seguem o BDI da composição que os originou.
+        instance.transport_compositions.update(budget_bdi_id=instance.budget_bdi_id)
         if fit_applies is not None:
             from fit.models import BudgetCompositionFit
             BudgetCompositionFit.objects.update_or_create(

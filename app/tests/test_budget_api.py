@@ -579,6 +579,26 @@ class BudgetBDILinkTests(BudgetApiTestCase):
         self.assertEqual([item["id"] for item in detail["bdis"]], [link["id"]])
         self.assertEqual(detail["bdis"][0]["composition_count"], 1)
 
+    def test_imported_transport_follows_the_bdi_of_its_composition(self):
+        from app.models import BudgetComposition
+
+        first = self.link(self.bdi.id).json()
+        second = self.link(self.other_bdi.id).json()
+        composition = self.add_composition(first["id"])
+        parent = BudgetComposition.objects.get(pk=composition["id"])
+        transport = BudgetComposition.objects.create(
+            budget=parent.budget, service=parent.service, budget_bdi_id=first["id"],
+            composition_id="5914359", unit="tkm", reference_base_date=parent.reference_base_date,
+            factor="2", transport_parent=parent,
+        )
+
+        response = self.client.patch(
+            f"/budget-compositions/{composition['id']}", {"budget_bdi_id": second["id"]}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        transport.refresh_from_db()
+        self.assertEqual(transport.budget_bdi_id, second["id"])
+
     def test_link_brings_the_bdi_percent_over_direct_cost(self):
         from decimal import Decimal
 
