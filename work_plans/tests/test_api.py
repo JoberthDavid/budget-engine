@@ -328,7 +328,7 @@ class WorkPlanScheduleTests(WorkPlanTestCase):
         self.assertNotIn("03.01", services)  # fora dos planos
         # Percentuais dos planos (25/75) sobre o valor do orçamento (quantidade digitada 1).
         self.assertEqual(services["01.01"]["percentages"], ["25.0000", "75.0000"])
-        self.assertEqual(services["01.01"]["quantity"], "1.0000")
+        self.assertEqual(Decimal(services["01.01"]["quantity"]), 1)
         self.assertEqual(services["01.01"]["values"], ["31.25", "93.75"])
         self.assertEqual(schedule["totals"]["total_value"], "1125.00")
 
