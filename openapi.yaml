@@ -101,6 +101,57 @@ paths:
                 $ref: '#/components/schemas/BDIResult'
         '400':
           description: Parcelas inválidas ou que não formam um BDI (denominador <= 0).
+  /budgets/{budget_id}/local-administration:
+    get:
+      summary: Consulta o dimensionamento da administração local (conservação rodoviária)
+      operationId: getBudgetLocalAdministration
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Dados informados, linhas por parcela, famílias do manual e o que falta (docs/administracao-local.md).
+        '404':
+          description: Orçamento não encontrado.
+    put:
+      summary: Grava os dados da administração local
+      operationId: updateBudgetLocalAdministration
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Dimensionamento recalculado.
+        '400':
+          description: Dados inválidos ou alteração sem justificativa.
+        '409':
+          description: Orçamento finalizado.
+  /budgets/{budget_id}/local-administration/workforce:
+    post:
+      summary: Estima a mão de obra ordinária média pelas horas do orçamento
+      operationId: estimateLocalAdministrationWorkforce
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Dimensionamento com a estimativa gravada.
+        '400':
+          description: Sem prazo ou com composições que não calculam.
+        '409':
+          description: Orçamento finalizado.
+  /budgets/{budget_id}/local-administration/composition:
+    post:
+      summary: Cria ou atualiza a composição da administração local
+      operationId: createLocalAdministrationComposition
+      parameters:
+        - {name: budget_id, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Composição atualizada.
+        '201':
+          description: Composição criada e incluída no orçamento.
+        '400':
+          description: Falta algum dado (detail diz qual).
+        '409':
+          description: Orçamento finalizado.
   /budgets/{budget_id}/canteiro:
     get:
       summary: Consulta enquadramento e quantitativos do canteiro

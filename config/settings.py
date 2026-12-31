@@ -63,6 +63,7 @@ INSTALLED_APPS = [
     "asphalt.apps.AsphaltConfig",
     "anp.apps.AnpConfig",
     "mobilization.apps.MobilizationConfig",
+    "local_administration.apps.LocalAdministrationConfig",
     "fit.apps.FitConfig",
     "work_plans.apps.WorkPlansConfig",
     "input_values.apps.InputValuesConfig",

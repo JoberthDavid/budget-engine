@@ -31,6 +31,7 @@ SECTIONS = (
     "schedule",
     "mobilization",
     "canteiro",
+    "local_administration",
     "asphalt",
     "transports",
     "fit",
@@ -48,6 +49,7 @@ SECTION_LABELS = {
     "schedule": "Cronograma físico-financeiro",
     "mobilization": "Mobilização e desmobilização",
     "canteiro": "Instalação de canteiro (mapa e áreas)",
+    "local_administration": "Administração local",
     "asphalt": "Materiais asfálticos (com o mapa)",
     "transports": "Transportes",
     "fit": "FIT",
@@ -432,6 +434,15 @@ def _canteiro(budget: Budget) -> dict:
     return _decimals_as_strings({"canteiro": payload, "site_map": site_map_data(budget)})
 
 
+def _local_administration(budget: Budget) -> dict:
+    from app.api.abc_views import _decimals_as_strings
+    from local_administration.api.views import payload
+    from local_administration.models import LocalAdministration
+
+    administration = LocalAdministration.objects.filter(budget=budget).select_related("budget").first()
+    return _decimals_as_strings({"administration": payload(administration) if administration else None})
+
+
 def _transports(budget: Budget) -> dict:
     from transports.api.views import _report_response
 
@@ -520,6 +531,7 @@ def collect(budget: Budget, sections: list[str], *, progress: Progress | None = 
         "schedule": lambda: _schedule(budget),
         "mobilization": lambda: _mobilization(budget),
         "canteiro": lambda: _canteiro(budget),
+        "local_administration": lambda: _local_administration(budget),
         "asphalt": lambda: _asphalt(budget),
         "transports": lambda: _transports(budget),
         "fit": lambda: _fit(budget),

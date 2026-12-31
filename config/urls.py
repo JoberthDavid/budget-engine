@@ -35,6 +35,11 @@ from quotations.api.views import (
     quotation_detail,
     quotations,
 )
+from local_administration.api.views import (
+    budget_local_administration,
+    budget_local_administration_composition,
+    budget_local_administration_workforce,
+)
 from mobilization.api.views import budget_mobilization
 from reports.api.views import budget_reports, report_detail, report_file
 from fit.api.views import budget_fit
@@ -134,6 +139,21 @@ urlpatterns = [
         "budgets/<int:budget_id>/transports/services",
         budget_transport_services,
         name="budget-transport-services",
+    ),
+    path(
+        "budgets/<int:budget_id>/local-administration",
+        budget_local_administration,
+        name="budget-local-administration",
+    ),
+    path(
+        "budgets/<int:budget_id>/local-administration/workforce",
+        budget_local_administration_workforce,
+        name="budget-local-administration-workforce",
+    ),
+    path(
+        "budgets/<int:budget_id>/local-administration/composition",
+        budget_local_administration_composition,
+        name="budget-local-administration-composition",
     ),
     path("budgets/<int:budget_id>/mobilization", budget_mobilization, name="budget-mobilization"),
     path("budgets/<int:budget_id>/fit", budget_fit, name="budget-fit"),

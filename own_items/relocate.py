@@ -1,8 +1,8 @@
 """Itens próprios gerados pelas telas acompanham o domínio do projeto.
 
 As telas de materiais asfálticos (aquisição, transporte e frete), do
-canteiro (composição e terreno do CMCC) e da mobilização criam itens
-próprios no domínio do projeto (equipe ou dono). Se o projeto muda de
+canteiro (composição e terreno do CMCC), da mobilização e da administração
+local criam itens próprios no domínio do projeto (equipe ou dono). Se o projeto muda de
 equipe (ou ganha dono/equipe depois de criado), esses itens ficavam no
 domínio antigo e o cálculo não os achava ("Composition not found").
 
@@ -18,7 +18,9 @@ from __future__ import annotations
 from own_items.domain import domain_q, next_code
 
 
-def _generated_ids(budget_ids, AsphaltComposition, CanteiroComposition, MobilizationComposition) -> dict[int, set[int]]:
+def _generated_ids(
+    budget_ids, AsphaltComposition, CanteiroComposition, MobilizationComposition, LocalAdministrationComposition=None
+) -> dict[int, set[int]]:
     """{id do item: ids dos orçamentos que o geraram}."""
     found: dict[int, set[int]] = {}
 
@@ -36,6 +38,9 @@ def _generated_ids(budget_ids, AsphaltComposition, CanteiroComposition, Mobiliza
         add(row["cmcc_item_id"], row["budget_id"])
     for row in MobilizationComposition.objects.filter(budget_id__in=budget_ids).values("budget_id", "main_id"):
         add(row["main_id"], row["budget_id"])
+    if LocalAdministrationComposition is not None:
+        for row in LocalAdministrationComposition.objects.filter(budget_id__in=budget_ids).values("budget_id", "main_id"):
+            add(row["main_id"], row["budget_id"])
     return found
 
 
@@ -48,13 +53,17 @@ def relocate_generated_items(
     AsphaltComposition,
     CanteiroComposition,
     MobilizationComposition,
+    # A migration 0003 roda antes de a administração local existir.
+    LocalAdministrationComposition=None,
 ) -> list[str]:
     """Move os itens gerados para o domínio do projeto; devolve o que fez."""
     team_id, owner_id = project.team_id, project.owner_user_id
     budget_ids = list(project.budgets.values_list("pk", flat=True))
     if not budget_ids:
         return []
-    generated = _generated_ids(budget_ids, AsphaltComposition, CanteiroComposition, MobilizationComposition)
+    generated = _generated_ids(
+        budget_ids, AsphaltComposition, CanteiroComposition, MobilizationComposition, LocalAdministrationComposition
+    )
     if not generated:
         return []
     items = list(OwnItem.objects.filter(pk__in=generated))
@@ -92,6 +101,7 @@ def relocate_for(project) -> list[str]:
     """Com os modelos atuais (projeto salvo com outra equipe ou dono)."""
     from app.models import BudgetComposition, CanteiroComposition
     from asphalt.models import AsphaltComposition
+    from local_administration.models import LocalAdministrationComposition
     from mobilization.models import MobilizationComposition
     from own_items.models import OwnCompositionItem, OwnItem
 
@@ -103,4 +113,5 @@ def relocate_for(project) -> list[str]:
         AsphaltComposition=AsphaltComposition,
         CanteiroComposition=CanteiroComposition,
         MobilizationComposition=MobilizationComposition,
+        LocalAdministrationComposition=LocalAdministrationComposition,
     )

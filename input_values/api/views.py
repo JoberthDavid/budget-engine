@@ -246,6 +246,15 @@ def budget_input_values(request, budget_id):
             item.description = item.description or price.description
             item.unit = item.unit or price.unit
             item.sicro_value = price.unit_price
+    else:
+        # Mão de obra e equipamento da administração local que a tabela antiga
+        # do SICRO não tem: sem a unidade, o composition-engine não usa o valor.
+        from local_administration.domain.reference import input_reference
+
+        reference = input_reference(code)
+        if reference is not None:
+            item.description = item.description or reference[0]
+            item.unit = item.unit or reference[1]
     error = _save(item)
     if error:
         return error
