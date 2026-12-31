@@ -1204,6 +1204,79 @@ def _canteiro(sheet: Sheet, data: ReportData) -> None:
     sheet.widths([44, 30, 18, 14, 16])
 
 
+def _local_administration(sheet: Sheet, data: ReportData) -> None:
+    sheet.title(
+        "Administração local", "Manual de Custos de Infraestrutura de Transportes, Vol. 07 (conservação rodoviária)"
+    )
+    if _error(sheet, data, "local_administration"):
+        return
+    screen = (data.screens.get("local_administration") or {}).get("administration")
+    widths = [30, 12, 52, 14, 16, 16, 10, 16, 40]
+    if not screen:
+        sheet.note("O orçamento não tem administração local gravada.")
+        sheet.widths(widths)
+        return
+    manual = screen.get("workers_source") == "MANUAL"
+    basis = "pico do histograma" if manual and screen.get("workers_basis") == "PEAK" else "média mensal"
+    origin = "digitada" if manual else "estimada pelas horas do orçamento"
+    lanes = "digitado" if screen.get("manual_lane_km") else "extensão × 2 + pista dupla × 2 + terceiras faixas"
+    sheet.heading("Parâmetros")
+    sheet.pairs(
+        [
+            ("Prazo da obra (meses)", screen.get("duration_months"), "int"),
+            ("Extensão do segmento (km)", screen.get("segment_length_km"), "km"),
+            ("Pista dupla (km)", screen.get("dual_carriageway_km"), "km"),
+            ("Terceiras faixas (km)", screen.get("third_lane_km"), "km"),
+            (f"km de faixa ({lanes})", screen.get("lane_km"), "km"),
+            ("Coeficiente da equipe de produção (Equação 1)", screen.get("linked_coefficient"), "coef"),
+            (f"Mão de obra ordinária ({origin}, {basis})",
+             screen.get("manual_workers") if manual else screen.get("estimated_workers"), "qty"),
+            ("Profissionais no mês de pico (Equação 18)", screen.get("peak_workers"), "qty"),
+            ("Controle tecnológico (equipes × mês)", screen.get("laboratory_teams"), "coef"),
+            ("Manejo florestal (técnicos × mês)", screen.get("forestry_teams"), "coef"),
+            ("Custos diversos (sobre as demais parcelas)", screen.get("miscellaneous"), "qty"),
+        ]
+    )
+    sheet.heading("Dimensionamento")
+    sheet.table(
+        [Col("Parcela"), Col("Código"), Col("Descrição"), Col("Fonte"), Col("Referência/mês", "coef"),
+         Col("Adotada/mês", "coef"), Col("Unidade"), Col("Total no prazo", "coef"), Col("Observação")],
+        [
+            [line["parcel_label"], line["code"], line["description"], line["source"], line["reference_quantity"],
+             line["quantity"], line["unit"], line["total"],
+             "; ".join(filter(None, [
+                 "motorista incluído no veículo" if line["driver_included"] else "",
+                 f"no lugar de {line['reference_code']}" if line["code"] != line["reference_code"] else "",
+                 line["justification"],
+             ]))]
+            for line in screen.get("lines") or []
+        ],
+    )
+    names = {family["key"]: family for family in screen.get("families") or []}
+    services = {service["id"]: service for service in screen.get("services") or []}
+    if screen.get("controls"):
+        sheet.heading("Serviços associados às famílias do manual")
+        sheet.table(
+            [Col("Serviço"), Col("Tabela"), Col("Família"), Col("Unidade"), Col("Quantidade", "qty"),
+             Col("Conversão", "coef"), Col("Produção/h", "coef"), Col("Equipes × mês", "coef")],
+            [
+                [control["service_code"], names[control["family"]]["source"], names[control["family"]]["name"],
+                 (services.get(control["service_id"]) or {}).get("unit"),
+                 (services.get(control["service_id"]) or {}).get("quantity"), control["conversion_factor"],
+                 control["hourly_production"], control["teams"]]
+                for control in screen["controls"]
+            ],
+        )
+    composition = screen.get("composition") or {}
+    if composition.get("code"):
+        sheet.note(f"Composição no orçamento: {composition['code']} — {composition.get('description') or ''}")
+    if composition.get("outdated"):
+        sheet.note("A composição no orçamento está desatualizada em relação a este dimensionamento.")
+    for problem in composition.get("missing") or []:
+        sheet.note(f"Falta {problem}.")
+    sheet.widths(widths)
+
+
 # Origens ligadas ao canteiro no mapa (Portaria DNIT 1977/2017, art. 5º: as 3 mais próximas).
 NEAREST_ORIGINS = 3
 ORIGIN_KINDS = {"refinaria": "Refinaria", "distribuidora": "Distribuidora"}
@@ -1568,6 +1641,7 @@ SHEETS = {
     "schedule": ("Cronograma", _schedule),
     "mobilization": ("Mobilização", _mobilization),
     "canteiro": ("Canteiro", _canteiro),
+    "local_administration": ("Administração local", _local_administration),
     "asphalt": ("Asfálticos", _asphalt),
     "transports": ("Transportes", _transports),
     "fit": ("FIT", _fit),
